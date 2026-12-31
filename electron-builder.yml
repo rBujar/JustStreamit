@@ -1,0 +1,45 @@
+appId: com.juststreamit.desktop
+productName: JustStreamIt
+copyright: Copyright © 2026 JustStreamIt
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+  - node_modules/**/*
+
+asar: true
+asarUnpack:
+  - node_modules/webtorrent/**/*
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  artifactName: "${productName}-Setup-${version}.${ext}"
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: JustStreamIt
+
+mac:
+  category: public.app-category.video
+  target:
+    - dmg
+
+linux:
+  target:
+    - AppImage
+  category: AudioVideo

@@ -1,0 +1,6 @@
+{
+  "name": "Streamio",
+  "description": "Desktop torrent streaming application with progressive peer-to-peer playback, byte-range media serving, sequential piece prioritization, and local library management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
