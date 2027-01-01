@@ -12,6 +12,7 @@ interface SubtitleMenuProps {
   activeTrackId: string | null;
   loading: boolean;
   error: string | null;
+  statusNote?: string | null;
   isVideoComplete: boolean;
   videoProgressPercent?: number;
   size: SubtitleSize;
@@ -41,6 +42,7 @@ export const SubtitleMenu: React.FC<SubtitleMenuProps> = ({
   activeTrackId,
   loading,
   error,
+  statusNote,
   isVideoComplete,
   videoProgressPercent,
   size,
@@ -105,6 +107,12 @@ export const SubtitleMenu: React.FC<SubtitleMenuProps> = ({
               <span>{error}</span>
             </div>
           )}
+          {statusNote && !error && (
+            <div className="mx-2 mt-2 px-2.5 py-2 rounded-md bg-zinc-900 border border-zinc-800 flex items-center gap-2 text-[11px] text-zinc-300 leading-snug">
+              <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-amber-400" />
+              <span>{statusNote}</span>
+            </div>
+          )}
 
           <div className="max-h-56 overflow-y-auto py-1.5">
             {/* Off option */}
@@ -128,7 +136,7 @@ export const SubtitleMenu: React.FC<SubtitleMenuProps> = ({
             ) : (
               tracks.map((track) => {
                 const isActive = activeTrackId === track.id;
-                const isEmbeddedPending = track.source === 'embedded' && track.supported && !isVideoComplete;
+                const isEmbeddedLive = track.source === 'embedded' && track.supported && !isVideoComplete;
                 const metaParts: string[] = [];
                 if (track.format) metaParts.push(track.format.toUpperCase());
                 if (track.source === 'torrent') metaParts.push('Torrent');
@@ -136,11 +144,11 @@ export const SubtitleMenu: React.FC<SubtitleMenuProps> = ({
                 else metaParts.push('Uploaded');
                 if (!track.supported) {
                   metaParts.push('Image-based · unsupported');
-                } else if (isEmbeddedPending) {
+                } else if (isEmbeddedLive) {
                   metaParts.push(
                     typeof videoProgressPercent === 'number' && videoProgressPercent > 0 && videoProgressPercent < 100
-                      ? `After download (${videoProgressPercent}%)`
-                      : 'After download'
+                      ? `Live (${videoProgressPercent}%)`
+                      : 'Live'
                   );
                 }
 
@@ -149,6 +157,13 @@ export const SubtitleMenu: React.FC<SubtitleMenuProps> = ({
                     key={track.id}
                     type="button"
                     disabled={!track.supported}
+                    title={
+                      !track.supported
+                        ? track.unsupportedReason || 'Image-based subtitles are not supported as text.'
+                        : isEmbeddedLive
+                          ? 'Streams embedded captions progressively as the video downloads.'
+                          : undefined
+                    }
                     onClick={() => {
                       if (!track.supported) return;
                       onSelectTrack(track.id);

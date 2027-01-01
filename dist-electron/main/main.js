@@ -1035,6 +1035,57 @@ var MediaPipeline = class {
       });
     });
   }
+  /**
+   * Spawns a progressive FFmpeg demuxer that extracts a single text-based embedded
+   * subtitle track from a sequential input stream and flushes WebVTT cues live.
+   */
+  createLiveSubtitleStream(inputStream, subtitleIndex) {
+    if (!Number.isInteger(subtitleIndex) || subtitleIndex < 0 || subtitleIndex >= 64) {
+      throw new Error("Invalid subtitle track index.");
+    }
+    const args = [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-fflags",
+      "+discardcorrupt",
+      "-probesize",
+      "6000000",
+      "-analyzeduration",
+      "4000000",
+      "-i",
+      "pipe:0",
+      "-map",
+      `0:s:${subtitleIndex}`,
+      "-vn",
+      "-an",
+      "-dn",
+      "-c:s",
+      "webvtt",
+      "-flush_packets",
+      "1",
+      "-f",
+      "webvtt",
+      "pipe:1"
+    ];
+    const proc = spawn("ffmpeg", args, { shell: false });
+    let stderrTail = "";
+    proc.stderr.on("data", (chunk) => {
+      stderrTail = (stderrTail + chunk.toString("utf8")).slice(-1024);
+    });
+    inputStream.on("error", () => {
+      if (!proc.killed) proc.kill("SIGKILL");
+    });
+    proc.stdin.on("error", () => {
+      inputStream.destroy();
+    });
+    inputStream.pipe(proc.stdin);
+    return {
+      process: proc,
+      output: proc.stdout,
+      getLastError: () => stderrTail.trim()
+    };
+  }
 };
 
 // src/streaming/HlsSessionManager.ts
@@ -1275,12 +1326,269 @@ var HlsSessionManager = class {
   }
 };
 
+// src/streaming/LiveSubtitleManager.ts
+var MAX_ACTIVE_SESSIONS = 2;
+var MAX_CACHE_ENTRIES = 20;
+var IDLE_TTL_MS = 2 * 60 * 1e3;
+var INITIAL_WAIT_MS = 1800;
+function sliceCompleteVttPrefix(raw) {
+  const normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const lastBreak = normalized.lastIndexOf("\n\n");
+  if (lastBreak === -1) return "";
+  return normalized.slice(0, lastBreak + 2);
+}
+function buildResult(rawVtt, status, error) {
+  const safeRaw = status === "extracting" ? sliceCompleteVttPrefix(rawVtt) : rawVtt;
+  const cues = safeRaw ? parseSubtitleCues(safeRaw, "vtt") : [];
+  const vtt = cues.length > 0 ? normalizeToWebVtt(safeRaw, "vtt") : "WEBVTT\n";
+  return {
+    vtt,
+    status,
+    cueCount: cues.length,
+    ...error ? { error } : {}
+  };
+}
+var LiveSubtitleManager = class _LiveSubtitleManager {
+  constructor(mediaPipeline) {
+    this.mediaPipeline = mediaPipeline;
+    this.sessions = /* @__PURE__ */ new Map();
+    this.cache = /* @__PURE__ */ new Map();
+    this.cleanupTimer = setInterval(() => this.pruneIdleSessions(), 30 * 1e3);
+    this.cleanupTimer.unref?.();
+  }
+  static makeKey(infoHash, fileIndex, subtitleIndex) {
+    return `${infoHash.toLowerCase()}:${fileIndex}:${subtitleIndex}`;
+  }
+  getCached(infoHash, fileIndex, subtitleIndex) {
+    const key = _LiveSubtitleManager.makeKey(infoHash, fileIndex, subtitleIndex);
+    const entry = this.cache.get(key);
+    if (!entry) return null;
+    this.cache.delete(key);
+    this.cache.set(key, entry);
+    return { vtt: entry.vtt, status: "complete", cueCount: entry.cueCount };
+  }
+  setCached(key, vtt) {
+    const cueCount = parseSubtitleCues(vtt, "vtt").length;
+    if (this.cache.has(key)) this.cache.delete(key);
+    this.cache.set(key, { vtt, cueCount });
+    if (this.cache.size > MAX_CACHE_ENTRIES) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest) this.cache.delete(oldest);
+    }
+    return cueCount;
+  }
+  async extractFromCompletedFile(infoHash, fileIndex, subtitleIndex, filePath) {
+    const key = _LiveSubtitleManager.makeKey(infoHash, fileIndex, subtitleIndex);
+    const cached = this.getCached(infoHash, fileIndex, subtitleIndex);
+    if (cached) {
+      this.killSession(key);
+      return cached;
+    }
+    this.killSession(key);
+    const vtt = await this.mediaPipeline.extractEmbeddedSubtitleToVtt(filePath, subtitleIndex);
+    const cueCount = this.setCached(key, vtt);
+    return { vtt, status: "complete", cueCount };
+  }
+  async pollOrStartLive(infoHash, fileIndex, subtitleIndex, createInputStream) {
+    const key = _LiveSubtitleManager.makeKey(infoHash, fileIndex, subtitleIndex);
+    const cached = this.getCached(infoHash, fileIndex, subtitleIndex);
+    if (cached) return cached;
+    let session2 = this.sessions.get(key);
+    const isFresh = !session2;
+    if (session2) {
+      session2.lastPolledAt = Date.now();
+      if (session2.status === "complete") {
+        const raw3 = Buffer.concat(session2.chunks).toString("utf8");
+        const result2 = buildResult(raw3, "complete");
+        this.sessions.delete(key);
+        return result2;
+      }
+      if (session2.status === "error") {
+        const raw3 = Buffer.concat(session2.chunks).toString("utf8");
+        const result2 = buildResult(raw3, "error", session2.error);
+        this.sessions.delete(key);
+        return result2;
+      }
+      const raw2 = Buffer.concat(session2.chunks).toString("utf8");
+      return buildResult(raw2, "extracting");
+    }
+    while (this.sessions.size >= MAX_ACTIVE_SESSIONS) {
+      const oldestKey = this.sessions.keys().next().value;
+      if (!oldestKey) break;
+      this.killSession(oldestKey);
+    }
+    const inputStream = createInputStream();
+    const { process: proc, output, getLastError } = this.mediaPipeline.createLiveSubtitleStream(
+      inputStream,
+      subtitleIndex
+    );
+    session2 = {
+      key,
+      infoHash: infoHash.toLowerCase(),
+      fileIndex,
+      subtitleIndex,
+      proc,
+      inputStream,
+      chunks: [],
+      totalBytes: 0,
+      status: "extracting",
+      error: void 0,
+      lastPolledAt: Date.now(),
+      firstCueResolvers: []
+    };
+    this.sessions.set(key, session2);
+    const resolveWaiters = (target) => {
+      if (target.firstCueResolvers.length === 0) return;
+      const list = target.firstCueResolvers.splice(0, target.firstCueResolvers.length);
+      for (const fn of list) fn();
+    };
+    let sawCueBlock = false;
+    output.on("data", (chunk) => {
+      if (!session2 || session2.status !== "extracting") return;
+      session2.totalBytes += chunk.length;
+      if (session2.totalBytes > MAX_SUBTITLE_FILE_BYTES) {
+        session2.status = "error";
+        session2.error = "Extracted subtitle track exceeds the 2 MB limit.";
+        this.terminateProcess(session2);
+        resolveWaiters(session2);
+        return;
+      }
+      session2.chunks.push(chunk);
+      if (!sawCueBlock) {
+        const preview = Buffer.concat(session2.chunks).toString("utf8").replace(/\r\n/g, "\n");
+        if (preview.includes("-->") && preview.includes("\n\n")) {
+          sawCueBlock = true;
+          resolveWaiters(session2);
+        }
+      }
+    });
+    proc.on("error", (err) => {
+      if (!session2 || session2.status !== "extracting") return;
+      session2.status = "error";
+      session2.error = err.message || "Unable to start live subtitle extraction.";
+      this.terminateProcess(session2);
+      resolveWaiters(session2);
+    });
+    proc.on("close", (code) => {
+      if (!session2) return;
+      if (session2.status !== "extracting") {
+        resolveWaiters(session2);
+        return;
+      }
+      const raw2 = Buffer.concat(session2.chunks).toString("utf8");
+      const normalized = normalizeToWebVtt(raw2, "vtt");
+      const cueCount = parseSubtitleCues(normalized, "vtt").length;
+      if (code === 0 && cueCount > 0) {
+        session2.status = "complete";
+        this.setCached(key, normalized);
+      } else if (cueCount > 0) {
+        session2.status = "error";
+        session2.error = "Live subtitle stream ended early; extracted lines remain visible until the video finishes downloading.";
+      } else {
+        session2.status = "error";
+        const tail = getLastError();
+        if (/moov atom not found/i.test(tail)) {
+          session2.error = "This MP4 stores its index at the end of the file, so embedded subtitles will unlock once the download finishes.";
+        } else {
+          session2.error = tail || "Live embedded subtitle extraction is unavailable while this file downloads.";
+        }
+      }
+      resolveWaiters(session2);
+    });
+    if (isFresh && session2.status === "extracting") {
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, INITIAL_WAIT_MS);
+        session2.firstCueResolvers.push(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+    const latest = this.sessions.get(key);
+    if (!latest) {
+      const cachedAfter = this.getCached(infoHash, fileIndex, subtitleIndex);
+      return cachedAfter ?? { vtt: "WEBVTT\n", status: "error", cueCount: 0, error: "Subtitle stream closed." };
+    }
+    const raw = Buffer.concat(latest.chunks).toString("utf8");
+    const result = buildResult(raw, latest.status, latest.error);
+    if (latest.status !== "extracting") {
+      this.sessions.delete(key);
+    }
+    return result;
+  }
+  stopForFile(infoHash, fileIndex, subtitleIndex) {
+    const hashLower = infoHash.toLowerCase();
+    for (const [key, session2] of this.sessions.entries()) {
+      if (session2.infoHash === hashLower && session2.fileIndex === fileIndex && (subtitleIndex === void 0 || session2.subtitleIndex === subtitleIndex)) {
+        this.killSession(key);
+      }
+    }
+  }
+  destroyForTorrent(infoHash) {
+    const hashLower = infoHash.toLowerCase();
+    for (const [key, session2] of this.sessions.entries()) {
+      if (session2.infoHash === hashLower) {
+        this.killSession(key);
+      }
+    }
+    for (const key of this.cache.keys()) {
+      if (key.startsWith(`${hashLower}:`)) {
+        this.cache.delete(key);
+      }
+    }
+  }
+  clearAll() {
+    for (const key of Array.from(this.sessions.keys())) {
+      this.killSession(key);
+    }
+    this.cache.clear();
+  }
+  destroyAll() {
+    clearInterval(this.cleanupTimer);
+    this.clearAll();
+  }
+  pruneIdleSessions() {
+    const now = Date.now();
+    for (const [key, session2] of this.sessions.entries()) {
+      if (now - session2.lastPolledAt > IDLE_TTL_MS || session2.status !== "extracting") {
+        this.killSession(key);
+      }
+    }
+  }
+  terminateProcess(session2) {
+    try {
+      session2.inputStream.destroy();
+    } catch {
+    }
+    try {
+      if (!session2.proc.killed) session2.proc.kill("SIGKILL");
+    } catch {
+    }
+  }
+  killSession(key) {
+    const session2 = this.sessions.get(key);
+    if (!session2) return;
+    this.sessions.delete(key);
+    this.terminateProcess(session2);
+  }
+};
+
 // src/torrent/TorrentEngine.ts
 import { EventEmitter } from "node:events";
 import fs4 from "node:fs";
 import path4 from "node:path";
 import WebTorrent from "webtorrent";
 import parseTorrent, { toMagnetURI } from "parse-torrent";
+function isPathInsideDir(baseDir, candidate, platform = process.platform) {
+  const p = platform === "win32" ? path4.win32 : path4.posix;
+  const resolvedBase = p.resolve(baseDir);
+  const resolvedCandidate = p.resolve(candidate);
+  const rel = p.relative(
+    platform === "win32" ? resolvedBase.toLowerCase() : resolvedBase,
+    platform === "win32" ? resolvedCandidate.toLowerCase() : resolvedCandidate
+  );
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${p.sep}`) && !p.isAbsolute(rel);
+}
 var PIECE_BUCKET_COUNT = 120;
 var METADATA_TIMEOUT_MS = 9e4;
 var MAX_TRACKED_DISCOVERED_PEERS = 2e3;
@@ -1773,6 +2081,21 @@ var TorrentEngine = class extends EventEmitter {
     return { file, stream, torrent: entry.torrent };
   }
   /**
+   * Opens a sequential read stream without modifying CineFlow's active video piece
+   * priority window (used for progressive embedded subtitle extraction).
+   */
+  createPassiveReadStream(infoHash, fileIndex) {
+    const entry = this.getManagedOrThrow(infoHash);
+    if (!entry.torrent.ready) {
+      throw new Error("Torrent metadata is not ready yet.");
+    }
+    const file = entry.torrent.files[fileIndex];
+    if (!file) {
+      throw new Error("The selected video file is no longer available in this torrent.");
+    }
+    return file.createReadStream();
+  }
+  /**
    * Returns the resolved on-disk path ONLY when the selected file has completely finished
    * downloading and resides strictly inside the torrent's configured savePath directory.
    */
@@ -1780,16 +2103,26 @@ var TorrentEngine = class extends EventEmitter {
     const entry = this.managed.get(infoHash.toLowerCase());
     if (!entry || !entry.torrent.ready) return null;
     const file = entry.torrent.files[fileIndex];
-    if (!file || file.progress < 0.999) return null;
-    const baseDir = path4.resolve(entry.savePath);
-    const candidate = path4.resolve(baseDir, file.path);
-    if (!candidate.startsWith(baseDir + path4.sep)) return null;
-    try {
-      if (fs4.existsSync(candidate) && fs4.statSync(candidate).isFile()) {
+    if (!file) return null;
+    const reportedProgressComplete = file.progress >= 0.999;
+    const reportedBytesComplete = file.length > 0 && file.downloaded >= file.length;
+    if (!reportedProgressComplete && !reportedBytesComplete) return null;
+    const baseDirs = Array.from(
+      new Set([entry.savePath, entry.torrent.path].filter((dir) => Boolean(dir)))
+    );
+    for (const rawBase of baseDirs) {
+      const baseDir = path4.resolve(rawBase);
+      const candidate = path4.resolve(baseDir, file.path);
+      if (!isPathInsideDir(baseDir, candidate)) continue;
+      try {
+        if (!fs4.existsSync(candidate)) continue;
+        const stat = fs4.statSync(candidate);
+        if (!stat.isFile()) continue;
+        if (!reportedProgressComplete && stat.size < file.length) continue;
         return candidate;
+      } catch {
+        continue;
       }
-    } catch {
-      return null;
     }
     return null;
   }
@@ -2203,6 +2536,7 @@ var StreamioCore = class extends EventEmitter2 {
     this.library = new LibraryStore(baseDataDir);
     this.mediaPipeline = new MediaPipeline();
     this.hls = new HlsSessionManager(defaultDownloadPath);
+    this.liveSubtitles = new LiveSubtitleManager(this.mediaPipeline);
     this.engine = new TorrentEngine(this.settings, this.mediaPipeline, options.runtime);
     this.mediaPipeline.detectCapabilities().then(() => {
       this.emitSnapshot(true);
@@ -2283,8 +2617,54 @@ var StreamioCore = class extends EventEmitter2 {
   }
   async removeTorrent(infoHash, deleteData) {
     this.hls.destroyForTorrent(infoHash);
+    this.liveSubtitles.destroyForTorrent(infoHash);
     await this.engine.remove(infoHash, deleteData);
     this.emitSnapshot(true);
+  }
+  async getEmbeddedSubtitleLive(infoHash, fileIndex, subtitleIndex) {
+    if (!Number.isInteger(subtitleIndex) || subtitleIndex < 0 || subtitleIndex >= 64) {
+      throw new Error("Invalid embedded subtitle index.");
+    }
+    const summary = this.engine.getSummary(infoHash);
+    const fileInfo = summary?.files[fileIndex];
+    if (!summary || !summary.metadataReady || !fileInfo) {
+      throw new Error("Video file not found in this torrent.");
+    }
+    const cached = this.liveSubtitles.getCached(infoHash, fileIndex, subtitleIndex);
+    if (cached) return cached;
+    const caps = await this.mediaPipeline.detectCapabilities();
+    if (!caps.ffmpegAvailable) {
+      return {
+        vtt: "WEBVTT\n",
+        status: "error",
+        cueCount: 0,
+        error: "FFmpeg is required to extract embedded subtitles. Upload an .srt/.vtt file instead."
+      };
+    }
+    const localFilePath = this.engine.getVerifiedCompleteFilePath(infoHash, fileIndex);
+    if (localFilePath) {
+      const probe = await this.mediaPipeline.probeSource(localFilePath, fileInfo.name, true);
+      const track = probe.subtitleTracks?.find((t) => t.index === subtitleIndex);
+      if (!track) throw new Error("Embedded subtitle track not found.");
+      if (track.isImageBased) {
+        return {
+          vtt: "WEBVTT\n",
+          status: "error",
+          cueCount: 0,
+          error: `Image-based subtitles (${track.codec?.toUpperCase() || "PGS/VobSub"}) are not supported as text overlays.`
+        };
+      }
+      return this.liveSubtitles.extractFromCompletedFile(infoHash, fileIndex, subtitleIndex, localFilePath);
+    }
+    return this.liveSubtitles.pollOrStartLive(
+      infoHash,
+      fileIndex,
+      subtitleIndex,
+      () => this.engine.createPassiveReadStream(infoHash, fileIndex)
+    );
+  }
+  stopLiveEmbeddedSubtitle(infoHash, fileIndex, subtitleIndex) {
+    this.liveSubtitles.stopForFile(infoHash, fileIndex, subtitleIndex);
   }
   notifySeek(infoHash, fileIndex, byteOffset) {
     this.engine.prioritizeByteRange(infoHash, fileIndex, byteOffset);
@@ -2306,27 +2686,20 @@ var StreamioCore = class extends EventEmitter2 {
   }
   async clearCache() {
     this.hls.clearAllSessions();
+    this.liveSubtitles.clearAll();
     const result = await this.engine.clearCache();
     this.emitSnapshot(true);
     return result;
   }
   async shutdown() {
     this.hls.destroyAll();
+    this.liveSubtitles.destroyAll();
     await this.engine.destroy();
   }
 };
 
 // src/streaming/StreamServer.ts
 function registerStreamRoutes(app2, core2, getLocalBaseUrl) {
-  const embeddedSubCache = /* @__PURE__ */ new Map();
-  const cacheEmbeddedSub = (key, vtt) => {
-    if (embeddedSubCache.has(key)) embeddedSubCache.delete(key);
-    embeddedSubCache.set(key, vtt);
-    if (embeddedSubCache.size > 20) {
-      const oldest = embeddedSubCache.keys().next().value;
-      if (oldest) embeddedSubCache.delete(oldest);
-    }
-  };
   app2.get("/api/subtitles/:infoHash/torrent/:fileIndex", async (req, res) => {
     const infoHash = String(req.params.infoHash ?? "").trim();
     const fileIndex = Number.parseInt(String(req.params.fileIndex ?? ""), 10);
@@ -2346,6 +2719,41 @@ function registerStreamRoutes(app2, core2, getLocalBaseUrl) {
       res.status(status).json({ error: message });
     }
   });
+  app2.get("/api/subtitles/:infoHash/:fileIndex/embedded/:subtitleIndex/live", async (req, res) => {
+    const infoHash = String(req.params.infoHash ?? "").trim();
+    const fileIndex = Number.parseInt(String(req.params.fileIndex ?? ""), 10);
+    const subtitleIndex = Number.parseInt(String(req.params.subtitleIndex ?? ""), 10);
+    if (!isValidInfoHash(infoHash) || !Number.isInteger(fileIndex) || fileIndex < 0 || !Number.isInteger(subtitleIndex) || subtitleIndex < 0 || subtitleIndex >= 64) {
+      res.status(400).json({ error: "Invalid embedded subtitle request." });
+      return;
+    }
+    try {
+      const result = await core2.getEmbeddedSubtitleLive(infoHash, fileIndex, subtitleIndex);
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Unable to extract embedded subtitle.";
+      const status = message.includes("not found") ? 404 : message.includes("2 MB") ? 413 : 500;
+      res.status(status).json({ error: message });
+    }
+  });
+  app2.delete("/api/subtitles/:infoHash/:fileIndex/embedded", (req, res) => {
+    const infoHash = String(req.params.infoHash ?? "").trim();
+    const fileIndex = Number.parseInt(String(req.params.fileIndex ?? ""), 10);
+    const rawSub = req.query.subtitleIndex;
+    const subtitleIndex = rawSub !== void 0 ? Number.parseInt(String(rawSub), 10) : void 0;
+    if (!isValidInfoHash(infoHash) || !Number.isInteger(fileIndex) || fileIndex < 0) {
+      res.status(400).json({ error: "Invalid embedded subtitle request." });
+      return;
+    }
+    core2.stopLiveEmbeddedSubtitle(
+      infoHash,
+      fileIndex,
+      subtitleIndex !== void 0 && Number.isInteger(subtitleIndex) ? subtitleIndex : void 0
+    );
+    res.json({ ok: true });
+  });
   app2.get("/api/subtitles/:infoHash/:fileIndex/embedded/:subtitleIndex", async (req, res) => {
     const infoHash = String(req.params.infoHash ?? "").trim();
     const fileIndex = Number.parseInt(String(req.params.fileIndex ?? ""), 10);
@@ -2355,13 +2763,12 @@ function registerStreamRoutes(app2, core2, getLocalBaseUrl) {
       return;
     }
     try {
-      const cacheKey = `${infoHash.toLowerCase()}:${fileIndex}:${subtitleIndex}`;
-      const cached = embeddedSubCache.get(cacheKey);
+      const cached = core2.liveSubtitles.getCached(infoHash, fileIndex, subtitleIndex);
       if (cached) {
         res.setHeader("Content-Type", "text/vtt; charset=utf-8");
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("X-Content-Type-Options", "nosniff");
-        res.send(cached);
+        res.send(cached.vtt);
         return;
       }
       const summary = core2.engine.getSummary(infoHash);
@@ -2372,7 +2779,7 @@ function registerStreamRoutes(app2, core2, getLocalBaseUrl) {
       }
       const localFilePath = core2.engine.getVerifiedCompleteFilePath(infoHash, fileIndex);
       if (!localFilePath) {
-        const pct = Math.round((fileInfo.progress ?? 0) * 100);
+        const pct = Math.min(99, Math.round((fileInfo.progress ?? 0) * 100));
         res.status(409).json({
           error: `Embedded subtitles load once this video finishes downloading (${pct}% done). Sidecar files and uploaded .srt/.vtt work immediately.`
         });
@@ -2390,12 +2797,16 @@ function registerStreamRoutes(app2, core2, getLocalBaseUrl) {
         });
         return;
       }
-      const vtt = await core2.mediaPipeline.extractEmbeddedSubtitleToVtt(localFilePath, subtitleIndex);
-      cacheEmbeddedSub(cacheKey, vtt);
+      const extracted = await core2.liveSubtitles.extractFromCompletedFile(
+        infoHash,
+        fileIndex,
+        subtitleIndex,
+        localFilePath
+      );
       res.setHeader("Content-Type", "text/vtt; charset=utf-8");
       res.setHeader("Cache-Control", "no-store");
       res.setHeader("X-Content-Type-Options", "nosniff");
-      res.send(vtt);
+      res.send(extracted.vtt);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Unable to extract embedded subtitle.";
       const status = message.includes("2 MB") ? 413 : 500;
@@ -2868,8 +3279,9 @@ function registerIpcHandlers(streamioCore) {
       }
       const localFilePath = streamioCore.engine.getVerifiedCompleteFilePath(infoHash, fileIndex);
       if (!localFilePath) {
+        const pct = Math.min(99, Math.round((fileInfo.progress ?? 0) * 100));
         throw new Error(
-          "Embedded subtitles become available once the video finishes downloading. You can upload an .srt/.vtt file or select a torrent subtitle now."
+          `Embedded subtitles become available once the video finishes downloading (${pct}% done). You can upload an .srt/.vtt file or select a torrent subtitle now.`
         );
       }
       const probe = await streamioCore.mediaPipeline.probeSource(localFilePath, fileInfo.name, true);
@@ -2880,7 +3292,30 @@ function registerIpcHandlers(streamioCore) {
           `Image-based subtitles (${track.codec?.toUpperCase() || "PGS/VobSub"}) are not supported as text overlays.`
         );
       }
-      return streamioCore.mediaPipeline.extractEmbeddedSubtitleToVtt(localFilePath, subtitleIndex);
+      const extracted = await streamioCore.liveSubtitles.extractFromCompletedFile(
+        infoHash,
+        fileIndex,
+        subtitleIndex,
+        localFilePath
+      );
+      return extracted.vtt;
+    }
+  );
+  ipcMain.handle(
+    "streamio:getLiveEmbeddedSubtitle",
+    async (_evt, infoHash, fileIndex, subtitleIndex) => {
+      if (!isValidInfoHash(infoHash) || !isValidFileIndex(fileIndex) || !Number.isInteger(subtitleIndex) || subtitleIndex < 0 || subtitleIndex >= 64) {
+        throw new Error("Invalid embedded subtitle request.");
+      }
+      return streamioCore.getEmbeddedSubtitleLive(infoHash, fileIndex, subtitleIndex);
+    }
+  );
+  ipcMain.handle(
+    "streamio:stopLiveEmbeddedSubtitle",
+    (_evt, infoHash, fileIndex, subtitleIndex) => {
+      if (!isValidInfoHash(infoHash) || !isValidFileIndex(fileIndex)) return;
+      const safeSub = subtitleIndex !== void 0 && Number.isInteger(subtitleIndex) && subtitleIndex >= 0 && subtitleIndex < 64 ? subtitleIndex : void 0;
+      streamioCore.stopLiveEmbeddedSubtitle(infoHash, fileIndex, safeSub);
     }
   );
   ipcMain.handle("streamio:probeMedia", async (_evt, infoHash, fileIndex) => {

@@ -6,6 +6,7 @@ import type {
   AppSettings,
   AppSnapshot,
   LibraryEntry,
+  LiveEmbeddedSubtitleResult,
   StorageStats,
   TorrentSummary,
   UpdateProgressRequest,
@@ -14,6 +15,7 @@ import { SettingsStore } from '../settings/SettingsStore.js';
 import { LibraryStore } from '../library/LibraryStore.js';
 import { MediaPipeline } from '../streaming/MediaPipeline.js';
 import { HlsSessionManager } from '../streaming/HlsSessionManager.js';
+import { LiveSubtitleManager } from '../streaming/LiveSubtitleManager.js';
 import { TorrentEngine } from '../torrent/TorrentEngine.js';
 
 export interface StreamioCoreOptions {
@@ -27,6 +29,7 @@ export class StreamioCore extends EventEmitter {
   readonly library: LibraryStore;
   readonly mediaPipeline: MediaPipeline;
   readonly hls: HlsSessionManager;
+  readonly liveSubtitles: LiveSubtitleManager;
   readonly engine: TorrentEngine;
 
   private lastEmitTime = 0;
@@ -41,6 +44,7 @@ export class StreamioCore extends EventEmitter {
     this.library = new LibraryStore(baseDataDir);
     this.mediaPipeline = new MediaPipeline();
     this.hls = new HlsSessionManager(defaultDownloadPath);
+    this.liveSubtitles = new LiveSubtitleManager(this.mediaPipeline);
     this.engine = new TorrentEngine(this.settings, this.mediaPipeline, options.runtime);
 
     // Kick off non-blocking FFmpeg detection
@@ -135,8 +139,61 @@ export class StreamioCore extends EventEmitter {
 
   async removeTorrent(infoHash: string, deleteData: boolean): Promise<void> {
     this.hls.destroyForTorrent(infoHash);
+    this.liveSubtitles.destroyForTorrent(infoHash);
     await this.engine.remove(infoHash, deleteData);
     this.emitSnapshot(true);
+  }
+
+  async getEmbeddedSubtitleLive(
+    infoHash: string,
+    fileIndex: number,
+    subtitleIndex: number
+  ): Promise<LiveEmbeddedSubtitleResult> {
+    if (!Number.isInteger(subtitleIndex) || subtitleIndex < 0 || subtitleIndex >= 64) {
+      throw new Error('Invalid embedded subtitle index.');
+    }
+    const summary = this.engine.getSummary(infoHash);
+    const fileInfo = summary?.files[fileIndex];
+    if (!summary || !summary.metadataReady || !fileInfo) {
+      throw new Error('Video file not found in this torrent.');
+    }
+
+    const cached = this.liveSubtitles.getCached(infoHash, fileIndex, subtitleIndex);
+    if (cached) return cached;
+
+    const caps = await this.mediaPipeline.detectCapabilities();
+    if (!caps.ffmpegAvailable) {
+      return {
+        vtt: 'WEBVTT\n',
+        status: 'error',
+        cueCount: 0,
+        error: 'FFmpeg is required to extract embedded subtitles. Upload an .srt/.vtt file instead.',
+      };
+    }
+
+    const localFilePath = this.engine.getVerifiedCompleteFilePath(infoHash, fileIndex);
+    if (localFilePath) {
+      const probe = await this.mediaPipeline.probeSource(localFilePath, fileInfo.name, true);
+      const track = probe.subtitleTracks?.find((t) => t.index === subtitleIndex);
+      if (!track) throw new Error('Embedded subtitle track not found.');
+      if (track.isImageBased) {
+        return {
+          vtt: 'WEBVTT\n',
+          status: 'error',
+          cueCount: 0,
+          error: `Image-based subtitles (${track.codec?.toUpperCase() || 'PGS/VobSub'}) are not supported as text overlays.`,
+        };
+      }
+      return this.liveSubtitles.extractFromCompletedFile(infoHash, fileIndex, subtitleIndex, localFilePath);
+    }
+
+    return this.liveSubtitles.pollOrStartLive(infoHash, fileIndex, subtitleIndex, () =>
+      this.engine.createPassiveReadStream(infoHash, fileIndex)
+    );
+  }
+
+  stopLiveEmbeddedSubtitle(infoHash: string, fileIndex: number, subtitleIndex?: number): void {
+    this.liveSubtitles.stopForFile(infoHash, fileIndex, subtitleIndex);
   }
 
   notifySeek(infoHash: string, fileIndex: number, byteOffset: number): void {
@@ -163,6 +220,7 @@ export class StreamioCore extends EventEmitter {
 
   async clearCache(): Promise<{ clearedBytes: number; storage: StorageStats }> {
     this.hls.clearAllSessions();
+    this.liveSubtitles.clearAll();
     const result = await this.engine.clearCache();
     this.emitSnapshot(true);
     return result;
@@ -170,6 +228,7 @@ export class StreamioCore extends EventEmitter {
 
   async shutdown(): Promise<void> {
     this.hls.destroyAll();
+    this.liveSubtitles.destroyAll();
     await this.engine.destroy();
   }
 }

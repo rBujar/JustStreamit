@@ -242,8 +242,9 @@ function registerIpcHandlers(streamioCore: StreamioCore): void {
       }
       const localFilePath = streamioCore.engine.getVerifiedCompleteFilePath(infoHash, fileIndex);
       if (!localFilePath) {
+        const pct = Math.min(99, Math.round((fileInfo.progress ?? 0) * 100));
         throw new Error(
-          'Embedded subtitles become available once the video finishes downloading. You can upload an .srt/.vtt file or select a torrent subtitle now.'
+          `Embedded subtitles become available once the video finishes downloading (${pct}% done). You can upload an .srt/.vtt file or select a torrent subtitle now.`
         );
       }
       const probe = await streamioCore.mediaPipeline.probeSource(localFilePath, fileInfo.name, true);
@@ -254,7 +255,41 @@ function registerIpcHandlers(streamioCore: StreamioCore): void {
           `Image-based subtitles (${track.codec?.toUpperCase() || 'PGS/VobSub'}) are not supported as text overlays.`
         );
       }
-      return streamioCore.mediaPipeline.extractEmbeddedSubtitleToVtt(localFilePath, subtitleIndex);
+      const extracted = await streamioCore.liveSubtitles.extractFromCompletedFile(
+        infoHash,
+        fileIndex,
+        subtitleIndex,
+        localFilePath
+      );
+      return extracted.vtt;
+    }
+  );
+
+  ipcMain.handle(
+    'streamio:getLiveEmbeddedSubtitle',
+    async (_evt, infoHash: string, fileIndex: number, subtitleIndex: number) => {
+      if (
+        !isValidInfoHash(infoHash) ||
+        !isValidFileIndex(fileIndex) ||
+        !Number.isInteger(subtitleIndex) ||
+        subtitleIndex < 0 ||
+        subtitleIndex >= 64
+      ) {
+        throw new Error('Invalid embedded subtitle request.');
+      }
+      return streamioCore.getEmbeddedSubtitleLive(infoHash, fileIndex, subtitleIndex);
+    }
+  );
+
+  ipcMain.handle(
+    'streamio:stopLiveEmbeddedSubtitle',
+    (_evt, infoHash: string, fileIndex: number, subtitleIndex?: number) => {
+      if (!isValidInfoHash(infoHash) || !isValidFileIndex(fileIndex)) return;
+      const safeSub =
+        subtitleIndex !== undefined && Number.isInteger(subtitleIndex) && subtitleIndex >= 0 && subtitleIndex < 64
+          ? subtitleIndex
+          : undefined;
+      streamioCore.stopLiveEmbeddedSubtitle(infoHash, fileIndex, safeSub);
     }
   );
 

@@ -28,6 +28,25 @@ import {
 import type { SettingsStore } from '../settings/SettingsStore.js';
 import type { MediaPipeline } from '../streaming/MediaPipeline.js';
 
+/**
+ * Checks that `candidate` is strictly contained within `baseDir`, preventing path traversal
+ * and handling case-insensitive drive/folder casing on Windows.
+ */
+export function isPathInsideDir(
+  baseDir: string,
+  candidate: string,
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const resolvedBase = p.resolve(baseDir);
+  const resolvedCandidate = p.resolve(candidate);
+  const rel = p.relative(
+    platform === 'win32' ? resolvedBase.toLowerCase() : resolvedBase,
+    platform === 'win32' ? resolvedCandidate.toLowerCase() : resolvedCandidate
+  );
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${p.sep}`) && !p.isAbsolute(rel);
+}
+
 interface ManagedTorrent {
   infoHash: string;
   torrent: WebTorrentInstance;
@@ -656,6 +675,22 @@ export class TorrentEngine extends EventEmitter {
   }
 
   /**
+   * Opens a sequential read stream without modifying CineFlow's active video piece
+   * priority window (used for progressive embedded subtitle extraction).
+   */
+  createPassiveReadStream(infoHash: string, fileIndex: number): Readable {
+    const entry = this.getManagedOrThrow(infoHash);
+    if (!entry.torrent.ready) {
+      throw new Error('Torrent metadata is not ready yet.');
+    }
+    const file = entry.torrent.files[fileIndex];
+    if (!file) {
+      throw new Error('The selected video file is no longer available in this torrent.');
+    }
+    return file.createReadStream();
+  }
+
+  /**
    * Returns the resolved on-disk path ONLY when the selected file has completely finished
    * downloading and resides strictly inside the torrent's configured savePath directory.
    */
@@ -663,18 +698,30 @@ export class TorrentEngine extends EventEmitter {
     const entry = this.managed.get(infoHash.toLowerCase());
     if (!entry || !entry.torrent.ready) return null;
     const file = entry.torrent.files[fileIndex];
-    if (!file || file.progress < 0.999) return null;
+    if (!file) return null;
 
-    const baseDir = path.resolve(entry.savePath);
-    const candidate = path.resolve(baseDir, file.path);
-    if (!candidate.startsWith(baseDir + path.sep)) return null;
+    const reportedProgressComplete = file.progress >= 0.999;
+    const reportedBytesComplete = file.length > 0 && file.downloaded >= file.length;
+    if (!reportedProgressComplete && !reportedBytesComplete) return null;
 
-    try {
-      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+    const baseDirs = Array.from(
+      new Set([entry.savePath, entry.torrent.path].filter((dir): dir is string => Boolean(dir)))
+    );
+
+    for (const rawBase of baseDirs) {
+      const baseDir = path.resolve(rawBase);
+      const candidate = path.resolve(baseDir, file.path);
+      if (!isPathInsideDir(baseDir, candidate)) continue;
+
+      try {
+        if (!fs.existsSync(candidate)) continue;
+        const stat = fs.statSync(candidate);
+        if (!stat.isFile()) continue;
+        if (!reportedProgressComplete && stat.size < file.length) continue;
         return candidate;
+      } catch {
+        continue;
       }
-    } catch {
-      return null;
     }
     return null;
   }

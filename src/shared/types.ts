@@ -213,6 +213,13 @@ export interface StreamErrorPayload {
   detail?: string;
 }
 
+export interface LiveEmbeddedSubtitleResult {
+  vtt: string;
+  status: 'extracting' | 'complete' | 'error';
+  cueCount: number;
+  error?: string;
+}
+
 export interface StreamioBridgeAPI {
   isElectron: boolean;
   getSnapshot: () => Promise<AppSnapshot>;
@@ -243,6 +250,12 @@ export interface StreamioBridgeAPI {
   stopHlsSession: (sessionId: string) => Promise<void>;
   getTorrentSubtitle: (infoHash: string, fileIndex: number) => Promise<string>;
   getEmbeddedSubtitle: (infoHash: string, fileIndex: number, subtitleIndex: number) => Promise<string>;
+  getLiveEmbeddedSubtitle: (
+    infoHash: string,
+    fileIndex: number,
+    subtitleIndex: number
+  ) => Promise<LiveEmbeddedSubtitleResult>;
+  stopLiveEmbeddedSubtitle: (infoHash: string, fileIndex: number, subtitleIndex?: number) => Promise<void>;
   updateLibraryProgress: (req: UpdateProgressRequest) => Promise<LibraryEntry>;
   removeLibraryEntry: (infoHash: string, fileIndex: number) => Promise<void>;
   updateSettings: (partial: Partial<AppSettings>) => Promise<AppSettings>;

@@ -18,17 +18,6 @@ export function registerStreamRoutes(
   core: StreamioCore,
   getLocalBaseUrl: (req: Request) => string
 ): void {
-  // Bounded cache of extracted embedded WebVTT tracks so toggling back/forth is instant
-  const embeddedSubCache = new Map<string, string>();
-  const cacheEmbeddedSub = (key: string, vtt: string) => {
-    if (embeddedSubCache.has(key)) embeddedSubCache.delete(key);
-    embeddedSubCache.set(key, vtt);
-    if (embeddedSubCache.size > 20) {
-      const oldest = embeddedSubCache.keys().next().value;
-      if (oldest) embeddedSubCache.delete(oldest);
-    }
-  };
-
   // Serve torrent sidecar subtitle files (.srt/.vtt/.ass/.ssa) normalized to clean WebVTT
   app.get('/api/subtitles/:infoHash/torrent/:fileIndex', async (req: Request, res: Response) => {
     const infoHash = String(req.params.infoHash ?? '').trim();
@@ -54,6 +43,51 @@ export function registerStreamRoutes(
     }
   });
 
+  // Progressive live extraction for embedded text-based subtitles while downloading
+  app.get('/api/subtitles/:infoHash/:fileIndex/embedded/:subtitleIndex/live', async (req: Request, res: Response) => {
+    const infoHash = String(req.params.infoHash ?? '').trim();
+    const fileIndex = Number.parseInt(String(req.params.fileIndex ?? ''), 10);
+    const subtitleIndex = Number.parseInt(String(req.params.subtitleIndex ?? ''), 10);
+    if (
+      !isValidInfoHash(infoHash) ||
+      !Number.isInteger(fileIndex) ||
+      fileIndex < 0 ||
+      !Number.isInteger(subtitleIndex) ||
+      subtitleIndex < 0 ||
+      subtitleIndex >= 64
+    ) {
+      res.status(400).json({ error: 'Invalid embedded subtitle request.' });
+      return;
+    }
+    try {
+      const result = await core.getEmbeddedSubtitleLive(infoHash, fileIndex, subtitleIndex);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to extract embedded subtitle.';
+      const status = message.includes('not found') ? 404 : message.includes('2 MB') ? 413 : 500;
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.delete('/api/subtitles/:infoHash/:fileIndex/embedded', (req: Request, res: Response) => {
+    const infoHash = String(req.params.infoHash ?? '').trim();
+    const fileIndex = Number.parseInt(String(req.params.fileIndex ?? ''), 10);
+    const rawSub = req.query.subtitleIndex;
+    const subtitleIndex = rawSub !== undefined ? Number.parseInt(String(rawSub), 10) : undefined;
+    if (!isValidInfoHash(infoHash) || !Number.isInteger(fileIndex) || fileIndex < 0) {
+      res.status(400).json({ error: 'Invalid embedded subtitle request.' });
+      return;
+    }
+    core.stopLiveEmbeddedSubtitle(
+      infoHash,
+      fileIndex,
+      subtitleIndex !== undefined && Number.isInteger(subtitleIndex) ? subtitleIndex : undefined
+    );
+    res.json({ ok: true });
+  });
+
   // Extract text-based embedded subtitles from completed local video files as clean WebVTT
   app.get('/api/subtitles/:infoHash/:fileIndex/embedded/:subtitleIndex', async (req: Request, res: Response) => {
     const infoHash = String(req.params.infoHash ?? '').trim();
@@ -71,13 +105,12 @@ export function registerStreamRoutes(
       return;
     }
     try {
-      const cacheKey = `${infoHash.toLowerCase()}:${fileIndex}:${subtitleIndex}`;
-      const cached = embeddedSubCache.get(cacheKey);
+      const cached = core.liveSubtitles.getCached(infoHash, fileIndex, subtitleIndex);
       if (cached) {
         res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
         res.setHeader('X-Content-Type-Options', 'nosniff');
-        res.send(cached);
+        res.send(cached.vtt);
         return;
       }
 
@@ -90,7 +123,7 @@ export function registerStreamRoutes(
 
       const localFilePath = core.engine.getVerifiedCompleteFilePath(infoHash, fileIndex);
       if (!localFilePath) {
-        const pct = Math.round((fileInfo.progress ?? 0) * 100);
+        const pct = Math.min(99, Math.round((fileInfo.progress ?? 0) * 100));
         res.status(409).json({
           error: `Embedded subtitles load once this video finishes downloading (${pct}% done). Sidecar files and uploaded .srt/.vtt work immediately.`,
         });
@@ -110,12 +143,16 @@ export function registerStreamRoutes(
         return;
       }
 
-      const vtt = await core.mediaPipeline.extractEmbeddedSubtitleToVtt(localFilePath, subtitleIndex);
-      cacheEmbeddedSub(cacheKey, vtt);
+      const extracted = await core.liveSubtitles.extractFromCompletedFile(
+        infoHash,
+        fileIndex,
+        subtitleIndex,
+        localFilePath
+      );
       res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.send(vtt);
+      res.send(extracted.vtt);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unable to extract embedded subtitle.';
       const status = message.includes('2 MB') ? 413 : 500;

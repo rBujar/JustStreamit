@@ -50,6 +50,7 @@ interface VideoPlayerProps {
   activeSubtitleCues?: SubtitleCue[];
   subtitleLoading?: boolean;
   subtitleError?: string | null;
+  subtitleStatusNote?: string | null;
   isVideoComplete?: boolean;
   videoProgressPercent?: number;
   subtitleSize?: SubtitleSize;
@@ -89,6 +90,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   activeSubtitleCues = [],
   subtitleLoading = false,
   subtitleError = null,
+  subtitleStatusNote = null,
   isVideoComplete = false,
   videoProgressPercent,
   subtitleSize = 'medium',
@@ -639,6 +641,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     activeSubtitleId,
     changeVolume,
     currentTime,
+    isVideoComplete,
     onSelectSubtitle,
     seekToTime,
     subtitleTracks,
@@ -1136,6 +1139,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     activeTrackId={activeSubtitleId}
                     loading={subtitleLoading}
                     error={subtitleError}
+                    statusNote={subtitleStatusNote}
                     isVideoComplete={isVideoComplete}
                     videoProgressPercent={videoProgressPercent}
                     size={subtitleSize}

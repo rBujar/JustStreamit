@@ -38,6 +38,10 @@ contextBridge.exposeInMainWorld('streamio', {
     ipcRenderer.invoke('streamio:getTorrentSubtitle', infoHash, fileIndex),
   getEmbeddedSubtitle: (infoHash: string, fileIndex: number, subtitleIndex: number) =>
     ipcRenderer.invoke('streamio:getEmbeddedSubtitle', infoHash, fileIndex, subtitleIndex),
+  getLiveEmbeddedSubtitle: (infoHash: string, fileIndex: number, subtitleIndex: number) =>
+    ipcRenderer.invoke('streamio:getLiveEmbeddedSubtitle', infoHash, fileIndex, subtitleIndex),
+  stopLiveEmbeddedSubtitle: (infoHash: string, fileIndex: number, subtitleIndex?: number) =>
+    ipcRenderer.invoke('streamio:stopLiveEmbeddedSubtitle', infoHash, fileIndex, subtitleIndex),
   updateLibraryProgress: (req: UpdateProgressRequest) =>
     ipcRenderer.invoke('streamio:updateLibraryProgress', req),
   removeLibraryEntry: (infoHash: string, fileIndex?: number) =>

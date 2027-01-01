@@ -87,13 +87,30 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
   const [activeSubtitleCues, setActiveSubtitleCues] = useState<SubtitleCue[]>([]);
   const [subtitleLoading, setSubtitleLoading] = useState(false);
   const [subtitleError, setSubtitleError] = useState<string | null>(null);
+  const [subtitleStatusNote, setSubtitleStatusNote] = useState<string | null>(null);
   const [subtitleTimingOffsetSec, setSubtitleTimingOffsetSec] = useState(0);
   const subtitleLoadReqRef = useRef(0);
+  const liveSubTimerRef = useRef<number | null>(null);
+  const activeLiveSubRef = useRef<{ infoHash: string; fileIndex: number; subtitleIndex: number } | null>(null);
   const probeWasCompleteRef = useRef(false);
   const midDownloadReprobedRef = useRef(false);
   const currentPlaybackTimeRef = useRef(0);
   const userOverrodeModeRef = useRef(false);
   const activeHlsSessionIdRef = useRef<string | null>(null);
+
+  const stopLiveSubPolling = (notifyBackend = true) => {
+    if (liveSubTimerRef.current !== null) {
+      window.clearTimeout(liveSubTimerRef.current);
+      liveSubTimerRef.current = null;
+    }
+    const active = activeLiveSubRef.current;
+    activeLiveSubRef.current = null;
+    if (notifyBackend && active) {
+      streamioClient
+        .stopLiveEmbeddedSubtitle(active.infoHash, active.fileIndex, active.subtitleIndex)
+        .catch(() => undefined);
+    }
+  };
 
   const selectedFile = useMemo(() => {
     if (!torrent || !torrent.metadataReady) return null;
@@ -120,11 +137,13 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
     setActiveStream(null);
     setStreamSwitching(false);
     setHlsError(null);
+    stopLiveSubPolling(true);
     setUploadedSubtitles([]);
     setActiveSubtitleId(null);
     setActiveSubtitleCues([]);
     setSubtitleLoading(false);
     setSubtitleError(null);
+    setSubtitleStatusNote(null);
     setSubtitleTimingOffsetSec(0);
     subtitleLoadReqRef.current += 1;
     probeWasCompleteRef.current = false;
@@ -145,9 +164,10 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
     }
   }, [torrent?.infoHash, selectedFile?.index]);
 
-  // Cleanup HLS session when leaving the Streaming view
+  // Cleanup HLS session and live subtitle extractor when leaving the Streaming view
   useEffect(() => {
     return () => {
+      stopLiveSubPolling(true);
       if (activeHlsSessionIdRef.current) {
         streamioClient.stopHlsSession(activeHlsSessionIdRef.current).catch(() => undefined);
         activeHlsSessionIdRef.current = null;
@@ -157,7 +177,11 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
 
   // Probe codecs once enough opening bytes are available, retry once mid-download if the header
   // probe missed codec/duration info, and re-probe once complete for late embedded tracks.
-  const isSelectedFileComplete = Boolean(selectedFile && selectedFile.progress >= 0.999);
+  const isSelectedFileComplete = Boolean(
+    selectedFile &&
+      (selectedFile.progress >= 0.999 ||
+        (selectedFile.length > 0 && selectedFile.downloaded >= selectedFile.length))
+  );
   const hasPartialHeaderBytes = Boolean(selectedFile && selectedFile.progress >= 0.05);
   useEffect(() => {
     if (!torrent || !selectedFile || !torrent.readyToPlay) return;
@@ -318,7 +342,7 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
       Number.isFinite(atTimeSec) &&
       atTimeSec > 0 &&
       selectedFile &&
-      selectedFile.progress >= 0.999
+      isSelectedFileComplete
     ) {
       setSeekOffsetSec(Math.floor(atTimeSec));
     } else {
@@ -373,7 +397,9 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
 
   const handleSelectSubtitle = async (trackId: string | null) => {
     const reqId = ++subtitleLoadReqRef.current;
+    stopLiveSubPolling(true);
     setSubtitleError(null);
+    setSubtitleStatusNote(null);
     if (!trackId) {
       setActiveSubtitleId(null);
       setActiveSubtitleCues([]);
@@ -394,15 +420,69 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
 
     if (!torrent || !selectedFile) return;
 
+    if (track.source === 'embedded' && typeof track.streamIndex === 'number') {
+      const infoHash = torrent.infoHash;
+      const fileIndex = selectedFile.index;
+      const subtitleIndex = track.streamIndex;
+      setActiveSubtitleId(track.id);
+      setSubtitleLoading(true);
+      activeLiveSubRef.current = { infoHash, fileIndex, subtitleIndex };
+
+      const pollOnce = async (isInitial: boolean) => {
+        try {
+          const result = await streamioClient.getLiveEmbeddedSubtitle(infoHash, fileIndex, subtitleIndex);
+          if (subtitleLoadReqRef.current !== reqId) return;
+          const cues = parseSubtitleCues(result.vtt, 'vtt');
+          if (cues.length > 0) {
+            setActiveSubtitleCues(cues);
+          }
+          if (isInitial) setSubtitleLoading(false);
+
+          if (result.status === 'extracting') {
+            setSubtitleStatusNote(
+              cues.length > 0
+                ? `Live captions (${cues.length} lines loaded) · updating as video downloads`
+                : 'Extracting captions live as the video downloads…'
+            );
+            liveSubTimerRef.current = window.setTimeout(() => {
+              void pollOnce(false);
+            }, 2000);
+            return;
+          }
+
+          activeLiveSubRef.current = null;
+          setSubtitleStatusNote(null);
+          if (result.status === 'error') {
+            if (cues.length === 0) {
+              setActiveSubtitleId(null);
+              setActiveSubtitleCues([]);
+            }
+            setSubtitleError(result.error || 'Unable to extract embedded subtitle track.');
+          } else if (cues.length === 0) {
+            setSubtitleError('This subtitle track did not contain any readable text lines.');
+          }
+        } catch (err) {
+          if (subtitleLoadReqRef.current !== reqId) return;
+          activeLiveSubRef.current = null;
+          setSubtitleLoading(false);
+          setSubtitleStatusNote(null);
+          setActiveSubtitleId(null);
+          setActiveSubtitleCues([]);
+          setSubtitleError(err instanceof Error ? err.message : 'Unable to load embedded subtitle track.');
+        }
+      };
+
+      void pollOnce(true);
+      return;
+    }
+
     setActiveSubtitleId(track.id);
     setSubtitleLoading(true);
     try {
       const vtt =
         track.source === 'torrent' && typeof track.fileIndex === 'number'
           ? await streamioClient.getTorrentSubtitle(torrent.infoHash, track.fileIndex)
-          : typeof track.streamIndex === 'number'
-            ? await streamioClient.getEmbeddedSubtitle(torrent.infoHash, selectedFile.index, track.streamIndex)
-            : '';
+          : '';
       if (subtitleLoadReqRef.current !== reqId) return;
       const cues = parseSubtitleCues(vtt, 'vtt');
       if (cues.length === 0) {
@@ -421,8 +501,19 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
     }
   };
 
+  // Once the video finishes downloading while an embedded subtitle is live-streaming,
+  // do a final pass to lock in and cache the complete track cleanly.
+  useEffect(() => {
+    if (!isSelectedFileComplete || !activeLiveSubRef.current || !activeSubtitleId) return;
+    if (!activeSubtitleId.startsWith('embedded:')) return;
+    void handleSelectSubtitle(activeSubtitleId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isSelectedFileComplete]);
+
   const handleUploadSubtitleFile = async (file: File) => {
+    stopLiveSubPolling(true);
     setSubtitleError(null);
+    setSubtitleStatusNote(null);
     if (!isSubtitleFilename(file.name)) {
       setSubtitleError('Unsupported subtitle file. Choose an .srt, .vtt, .ass, or .ssa file.');
       return;
@@ -664,8 +755,9 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
             activeSubtitleCues={activeSubtitleCues}
             subtitleLoading={subtitleLoading}
             subtitleError={subtitleError}
+            subtitleStatusNote={subtitleStatusNote}
             isVideoComplete={isSelectedFileComplete}
-            videoProgressPercent={Math.round(selectedFile.progress * 100)}
+            videoProgressPercent={isSelectedFileComplete ? 100 : Math.min(99, Math.round(selectedFile.progress * 100))}
             subtitleSize={settings.subtitleSize}
             subtitleBackground={settings.subtitleBackground}
             subtitleTimingOffsetSec={subtitleTimingOffsetSec}

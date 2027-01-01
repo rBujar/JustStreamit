@@ -18,6 +18,8 @@ import_electron.contextBridge.exposeInMainWorld("streamio", {
   stopHlsSession: (sessionId) => import_electron.ipcRenderer.invoke("streamio:stopHlsSession", sessionId),
   getTorrentSubtitle: (infoHash, fileIndex) => import_electron.ipcRenderer.invoke("streamio:getTorrentSubtitle", infoHash, fileIndex),
   getEmbeddedSubtitle: (infoHash, fileIndex, subtitleIndex) => import_electron.ipcRenderer.invoke("streamio:getEmbeddedSubtitle", infoHash, fileIndex, subtitleIndex),
+  getLiveEmbeddedSubtitle: (infoHash, fileIndex, subtitleIndex) => import_electron.ipcRenderer.invoke("streamio:getLiveEmbeddedSubtitle", infoHash, fileIndex, subtitleIndex),
+  stopLiveEmbeddedSubtitle: (infoHash, fileIndex, subtitleIndex) => import_electron.ipcRenderer.invoke("streamio:stopLiveEmbeddedSubtitle", infoHash, fileIndex, subtitleIndex),
   updateLibraryProgress: (req) => import_electron.ipcRenderer.invoke("streamio:updateLibraryProgress", req),
   removeLibraryEntry: (infoHash, fileIndex) => import_electron.ipcRenderer.invoke("streamio:removeLibraryEntry", infoHash, fileIndex),
   updateSettings: (partial) => import_electron.ipcRenderer.invoke("streamio:updateSettings", partial),

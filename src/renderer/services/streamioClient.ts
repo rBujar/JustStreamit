@@ -150,6 +150,18 @@ function createWebClient(): StreamioBridgeAPI {
       return res.text();
     },
 
+    getLiveEmbeddedSubtitle: (infoHash: string, fileIndex: number, subtitleIndex: number) =>
+      fetchJson(
+        `/api/subtitles/${encodeURIComponent(infoHash)}/${fileIndex}/embedded/${subtitleIndex}/live`
+      ),
+
+    stopLiveEmbeddedSubtitle: async (infoHash: string, fileIndex: number, subtitleIndex?: number) => {
+      const qs = subtitleIndex !== undefined ? `?subtitleIndex=${subtitleIndex}` : '';
+      await fetch(`/api/subtitles/${encodeURIComponent(infoHash)}/${fileIndex}/embedded${qs}`, {
+        method: 'DELETE',
+      }).catch(() => undefined);
+    },
+
     updateLibraryProgress: (req: UpdateProgressRequest) =>
       fetchJson<LibraryEntry>('/api/library/progress', {
         method: 'POST',

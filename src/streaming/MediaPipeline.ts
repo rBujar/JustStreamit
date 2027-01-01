@@ -573,4 +573,64 @@ export class MediaPipeline {
       });
     });
   }
+
+  /**
+   * Spawns a progressive FFmpeg demuxer that extracts a single text-based embedded
+   * subtitle track from a sequential input stream and flushes WebVTT cues live.
+   */
+  createLiveSubtitleStream(
+    inputStream: Readable,
+    subtitleIndex: number
+  ): { process: ChildProcessWithoutNullStreams; output: Readable; getLastError: () => string } {
+    if (!Number.isInteger(subtitleIndex) || subtitleIndex < 0 || subtitleIndex >= 64) {
+      throw new Error('Invalid subtitle track index.');
+    }
+
+    const args = [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-fflags',
+      '+discardcorrupt',
+      '-probesize',
+      '6000000',
+      '-analyzeduration',
+      '4000000',
+      '-i',
+      'pipe:0',
+      '-map',
+      `0:s:${subtitleIndex}`,
+      '-vn',
+      '-an',
+      '-dn',
+      '-c:s',
+      'webvtt',
+      '-flush_packets',
+      '1',
+      '-f',
+      'webvtt',
+      'pipe:1',
+    ];
+
+    const proc = spawn('ffmpeg', args, { shell: false });
+
+    let stderrTail = '';
+    proc.stderr.on('data', (chunk: Buffer) => {
+      stderrTail = (stderrTail + chunk.toString('utf8')).slice(-1024);
+    });
+
+    inputStream.on('error', () => {
+      if (!proc.killed) proc.kill('SIGKILL');
+    });
+    proc.stdin.on('error', () => {
+      inputStream.destroy();
+    });
+    inputStream.pipe(proc.stdin);
+
+    return {
+      process: proc,
+      output: proc.stdout,
+      getLastError: () => stderrTail.trim(),
+    };
+  }
 }
