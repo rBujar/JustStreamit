@@ -43,7 +43,7 @@ async function startServer(): Promise<void> {
   });
 
   core.engine.on('engineError', (message: string) => {
-    console.error('JustStreamIt torrent engine error:', message);
+    console.error('CineFlow torrent engine error:', message);
   });
 
   const upload = multer({
@@ -329,11 +329,11 @@ export class ErrorOverlay extends HTMLElement {}
   }
 
   const server = app.listen(PORT, HOST, () => {
-    console.log(`JustStreamIt backend running at http://localhost:${PORT}`);
+    console.log(`CineFlow backend running at http://localhost:${PORT}`);
   });
 
   server.on('error', (err: Error) => {
-    console.error('JustStreamIt HTTP server error:', err);
+    console.error('CineFlow HTTP server error:', err);
     process.exit(1);
   });
 
@@ -367,6 +367,6 @@ export class ErrorOverlay extends HTMLElement {}
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start JustStreamIt server:', err);
+  console.error('Failed to start CineFlow server:', err);
   process.exit(1);
 });

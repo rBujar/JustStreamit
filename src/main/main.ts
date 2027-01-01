@@ -297,13 +297,15 @@ function registerIpcHandlers(streamioCore: StreamioCore): void {
 }
 
 async function createWindow(): Promise<void> {
+  const windowIconPath = path.join(app.getAppPath(), 'build', 'icon.png');
   mainWindow = new BrowserWindow({
     width: 1380,
     height: 860,
     minWidth: 1024,
     minHeight: 680,
     backgroundColor: '#0B0C0F',
-    title: 'JustStreamIt',
+    title: 'CineFlow',
+    ...(fs.existsSync(windowIconPath) ? { icon: windowIconPath } : {}),
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     autoHideMenuBar: true,
     webPreferences: {

@@ -27,6 +27,7 @@ declare module 'electron' {
     minHeight?: number;
     backgroundColor?: string;
     title?: string;
+    icon?: string;
     titleBarStyle?: 'default' | 'hidden' | 'hiddenInset';
     autoHideMenuBar?: boolean;
     webPreferences?: {

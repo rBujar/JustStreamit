@@ -1,6 +1,6 @@
-# JustStreamIt
+# CineFlow
 
-JustStreamIt is a desktop BitTorrent video streaming app built with Electron, React, TypeScript, WebTorrent, Express, FFmpeg, and HLS.js. Paste a magnet link or open a `.torrent` file to start watching immediately with synchronized audio, multi-track audio switching, customizable subtitles, and a persistent local library.
+CineFlow is a desktop BitTorrent video streaming app built with Electron, React, TypeScript, WebTorrent, Express, FFmpeg, and HLS.js. Paste a magnet link or open a `.torrent` file to start watching immediately with synchronized audio, multi-track audio switching, customizable subtitles, and a persistent local library.
 
 > **Legal Notice:** Only stream and download media that you own or have permission to access (such as public-domain, Creative Commons, or open-source releases).
 
@@ -80,7 +80,7 @@ JustStreamIt is a desktop BitTorrent video streaming app built with Electron, Re
    npm run build:electron
    ```
 
-4. **Launch JustStreamIt:**
+4. **Launch CineFlow:**
    ```bash
    npx electron .
    ```
@@ -96,7 +96,7 @@ Installers are written to the `release/` folder.
   npm run dist:win
   ```
   - Produces both a standard installer (lets you choose the install directory and creates Desktop and Start Menu shortcuts) and a portable executable.
-  - Artifacts use the pattern `JustStreamIt-Setup-<version>.<ext>` as configured in `electron-builder.yml`.
+  - Artifacts use the pattern `CineFlow-Setup-<version>.<ext>` as configured in `electron-builder.yml`.
 
 - **macOS (`.dmg`):**
   ```bash
@@ -130,7 +130,7 @@ Then open `http://localhost:3000` in your browser.
 
 ---
 
-## How to Use JustStreamIt
+## How to Use CineFlow
 
 ### Adding a Video
 - Paste a `magnet:?xt=urn:btih:...` link or import a `.torrent` file (up to 5 MB).
@@ -190,9 +190,9 @@ Subtitles render inside the player container as safe plain text, so they scale c
 ### Desktop App (Electron)
 Settings (`settings.json`) and library/resume history (`library.json`) are saved inside your OS application data directory:
 
-- **Windows:** `%APPDATA%\JustStreamIt`
-- **macOS:** `~/Library/Application Support/JustStreamIt`
-- **Linux:** `~/.config/JustStreamIt`
+- **Windows:** `%APPDATA%\CineFlow`
+- **macOS:** `~/Library/Application Support/CineFlow`
+- **Linux:** `~/.config/CineFlow`
 
 Downloaded video files are stored in the folder configured under **Settings** (defaulting to the app's storage folder). Temporary HLS segments are stored in `.hls-cache` and cleaned up automatically when sessions close.
 
@@ -213,7 +213,7 @@ Downloaded video files are stored in the folder configured under **Settings** (d
 - **Audio plays with no video, or MKV/AVI/HEVC won't start:**
   - Confirm both `ffmpeg` and `ffprobe` are installed and accessible on your `PATH`.
   - Confirm **Enable Transcoding** is turned on in **Settings**.
-  - On Windows, restart JustStreamIt (or sign out and back in) after installing FFmpeg so it picks up the updated `PATH`.
+  - On Windows, restart CineFlow (or sign out and back in) after installing FFmpeg so it picks up the updated `PATH`.
 - **Embedded subtitles are disabled:**
   - Embedded text subtitles can only be extracted after the selected video finishes downloading to 100%.
   - Tracks marked `Image-based · unsupported` (PGS, VobSub/DVDSub, DVBSub, XSub) are bitmap images; upload a text `.srt`/`.vtt`/`.ass` subtitle instead.

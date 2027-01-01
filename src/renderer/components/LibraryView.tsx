@@ -64,7 +64,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <div className="relative aspect-[4/3] md:aspect-auto bg-zinc-900">
             <img
               src={LIBRARY_ART}
-              alt="JustStreamIt media library"
+              alt="CineFlow media library"
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
             />
@@ -74,7 +74,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               No saved media yet
             </h2>
             <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400 max-w-md leading-relaxed">
-              Every video you open in JustStreamIt is logged here with its magnet link and playback position so you can pick up right where you left off without keeping full video files on disk.
+              Every video you open in CineFlow is logged here with its magnet link and playback position so you can pick up right where you left off without keeping full video files on disk.
             </p>
           </div>
         </div>

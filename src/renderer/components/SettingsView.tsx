@@ -131,7 +131,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             Storage & Streaming Cache
           </h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            JustStreamIt keeps temporary video pieces separate from permanent downloads.
+            CineFlow keeps temporary video pieces separate from permanent downloads.
           </p>
         </div>
 

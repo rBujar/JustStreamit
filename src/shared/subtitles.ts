@@ -75,7 +75,8 @@ function sanitizeCueText(raw: string): string {
       // Convert ASS explicit line breaks
       .replace(/\\[Nn]/g, '\n')
       .replace(/\\h/g, ' ')
-      // Strip HTML/VTT inline tags so captions always render as safe plain React text
+      // Strip script/style blocks including contents, then any remaining HTML/VTT inline tags
+      .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
       .replace(/<\/?[a-zA-Z][^>]*>/g, '')
   )
     .split('\n')
@@ -101,12 +102,12 @@ function parseTimestampSec(raw: string): number | null {
 }
 
 function formatVttTimestamp(seconds: number): string {
-  const clamped = Math.max(0, seconds);
-  const h = Math.floor(clamped / 3600);
-  const m = Math.floor((clamped % 3600) / 60);
-  const s = Math.floor(clamped % 60);
-  const ms = Math.round((clamped - Math.floor(clamped)) * 1000);
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(Math.min(999, ms)).padStart(3, '0')}`;
+  const totalMs = Math.max(0, Math.round(seconds * 1000));
+  const h = Math.floor(totalMs / 3600000);
+  const m = Math.floor((totalMs % 3600000) / 60000);
+  const s = Math.floor((totalMs % 60000) / 1000);
+  const ms = totalMs % 1000;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
 }
 
 function parseAssToCues(text: string): SubtitleCue[] {
@@ -181,12 +182,8 @@ function parseVttOrSrtToCues(text: string): SubtitleCue[] {
     const line = (lines[i] ?? '').trim();
 
     // Skip WebVTT metadata / comment blocks until the next blank line
-    if (
-      line.startsWith('WEBVTT') ||
-      line.startsWith('NOTE') ||
-      line.startsWith('STYLE') ||
-      line.startsWith('REGION')
-    ) {
+    // (require whitespace or end-of-line so cue identifiers like "NOTES" are kept).
+    if (/^(?:WEBVTT|NOTE|STYLE|REGION)(?:\s|$)/.test(line)) {
       i++;
       while (i < lines.length && (lines[i] ?? '').trim() !== '') {
         i++;

@@ -44,6 +44,7 @@ interface VideoPlayerProps {
   onRetryStream?: (atTimeSec: number) => void;
   onSeekByteOffset: (byteOffset: number) => void;
   onProgressUpdate: (position: number, duration: number) => void;
+  onPlaybackTimeChange?: (timeSec: number) => void;
   subtitleTracks?: SubtitleTrackOption[];
   activeSubtitleId?: string | null;
   activeSubtitleCues?: SubtitleCue[];
@@ -82,6 +83,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onRetryStream,
   onSeekByteOffset,
   onProgressUpdate,
+  onPlaybackTimeChange,
   subtitleTracks = [],
   activeSubtitleId = null,
   activeSubtitleCues = [],
@@ -111,6 +113,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const loadedMediaKeyRef = useRef<string | null>(null);
   const mediaErrorCountRef = useRef<number>(0);
   const networkErrorCountRef = useRef<number>(0);
+  const autoRecoveryCountRef = useRef<number>(0);
+  const retryTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     seekOffsetRef.current = seekOffsetSec;
@@ -164,6 +168,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   // Reset per-media resume tracking only when switching to a different video file
   useEffect(() => {
     resumedMediaKeyRef.current = null;
+    autoRecoveryCountRef.current = 0;
     setShowResumeBanner(false);
     setNativeDuration(0);
     setBufferedEnd(0);
@@ -198,6 +203,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       desiredPlayingRef.current = autoPlay;
     }
 
+    if (retryTimerRef.current) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+
     if (hlsRef.current) {
       hlsRef.current.destroy();
       hlsRef.current = null;
@@ -211,6 +221,24 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if ('preservesPitch' in pitched) pitched.preservesPitch = true;
     };
 
+    const triggerAutoReconnect = (message: string) => {
+      if (autoRecoveryCountRef.current < 1 && onRetryStream) {
+        autoRecoveryCountRef.current += 1;
+        setCompatNotice('Stream interrupted — reconnecting automatically…');
+        setIsBuffering(true);
+        const resumeAt = isCompatMode ? seekOffsetRef.current + video.currentTime : video.currentTime;
+        retryTimerRef.current = window.setTimeout(() => {
+          retryTimerRef.current = null;
+          onRetryStream(resumeAt);
+        }, 600);
+        return true;
+      }
+      setIsBuffering(false);
+      setIsPlaying(false);
+      setErrorMessage(message);
+      return false;
+    };
+
     if (isHls) {
       if (Hls.isSupported()) {
         const hls = new Hls({
@@ -221,6 +249,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           maxBufferLength: 30,
           maxMaxBufferLength: 60,
           backBufferLength: 180,
+          manifestLoadingTimeOut: 15000,
+          levelLoadingTimeOut: 15000,
+          fragLoadingTimeOut: 25000,
+          manifestLoadingRetryDelay: 1000,
+          levelLoadingRetryDelay: 1000,
+          fragLoadingRetryDelay: 1000,
           fragLoadingMaxRetry: 6,
           manifestLoadingMaxRetry: 6,
           levelLoadingMaxRetry: 6,
@@ -230,6 +264,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         hls.on(Hls.Events.FRAG_BUFFERED, () => {
           mediaErrorCountRef.current = 0;
           networkErrorCountRef.current = 0;
+          autoRecoveryCountRef.current = 0;
+          if (retryTimerRef.current) {
+            window.clearTimeout(retryTimerRef.current);
+            retryTimerRef.current = null;
+          }
         });
 
         hls.on(Hls.Events.LEVEL_UPDATED, (_evt, data) => {
@@ -259,12 +298,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             const status = (data as { response?: { code?: number } }).response?.code;
             networkErrorCountRef.current += 1;
             if (status === 404 || networkErrorCountRef.current > 6) {
-              setIsBuffering(false);
-              setIsPlaying(false);
-              setErrorMessage('Compatibility stream expired or was interrupted. Click Retry Playback to restart.');
+              triggerAutoReconnect('Compatibility stream expired or was interrupted. Click Retry Playback to restart.');
               return;
             }
-            hls.startLoad();
+            if (retryTimerRef.current) window.clearTimeout(retryTimerRef.current);
+            const delayMs = Math.min(3000, 750 * networkErrorCountRef.current);
+            retryTimerRef.current = window.setTimeout(() => {
+              retryTimerRef.current = null;
+              if (hlsRef.current === hls) hls.startLoad();
+            }, delayMs);
           } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
             mediaErrorCountRef.current += 1;
             if (mediaErrorCountRef.current === 1) {
@@ -273,14 +315,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               hls.swapAudioCodec();
               hls.recoverMediaError();
             } else {
-              setIsBuffering(false);
-              setIsPlaying(false);
-              setErrorMessage('Audio/video decoder error while playing compatibility stream. Click Retry Playback.');
+              triggerAutoReconnect('Audio/video decoder error while playing compatibility stream. Click Retry Playback.');
             }
           } else {
-            setIsBuffering(false);
-            setIsPlaying(false);
-            setErrorMessage('Compatibility stream was interrupted. Retry playback or wait for more peers.');
+            triggerAutoReconnect('Compatibility stream was interrupted. Retry playback or wait for more peers.');
           }
         });
 
@@ -298,6 +336,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
 
     return () => {
+      if (retryTimerRef.current) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -650,6 +692,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
 
     const totalCurrent = isCompatMode ? seekOffsetSec + video.currentTime : video.currentTime;
+    onPlaybackTimeChange?.(totalCurrent);
     if (activeSubtitleId && activeSubtitleCues.length > 0) {
       setCueClockTime(totalCurrent);
     }
@@ -667,7 +710,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     // Never restart the player by auto-escalating modes if video was already decoding cleanly
     if (video && video.videoWidth > 0) {
-      setCompatNotice('Buffering interrupted — retrying stream...');
+      if (!isHls && autoRecoveryCountRef.current < 1) {
+        autoRecoveryCountRef.current += 1;
+        setCompatNotice('Buffering interrupted — reconnecting stream…');
+        setIsBuffering(true);
+        const resumeAt = video.currentTime;
+        if (retryTimerRef.current) window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = window.setTimeout(() => {
+          retryTimerRef.current = null;
+          video.load();
+          if (resumeAt > 0) video.currentTime = resumeAt;
+          if (desiredPlayingRef.current) video.play().catch(() => undefined);
+        }, 800);
+        return;
+      }
+      setErrorMessage('Playback was interrupted. Click Retry Playback to continue.');
       return;
     }
 
@@ -750,6 +807,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           setIsPlaying(false);
           setIsBuffering(false);
           setControlsVisible(true);
+          const video = videoRef.current;
+          if (video) {
+            const totalCurrent = isCompatMode ? seekOffsetRef.current + video.currentTime : video.currentTime;
+            if (totalCurrent > 1) {
+              lastSavedRef.current = Date.now();
+              onProgressUpdate(totalCurrent, duration);
+            }
+          }
         }}
         onEnded={() => {
           desiredPlayingRef.current = false;
@@ -830,6 +895,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 setIsBuffering(true);
                 networkErrorCountRef.current = 0;
                 mediaErrorCountRef.current = 0;
+                autoRecoveryCountRef.current = 0;
                 desiredPlayingRef.current = true;
                 if (isHls && onRetryStream) {
                   onRetryStream(currentTime);

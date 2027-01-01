@@ -1,6 +1,6 @@
-appId: com.juststreamit.desktop
-productName: JustStreamIt
-copyright: Copyright © 2026 JustStreamIt
+appId: com.cineflow.desktop
+productName: CineFlow
+copyright: Copyright © 2027 CineFlow
 
 directories:
   output: release
@@ -9,6 +9,7 @@ directories:
 files:
   - dist/**/*
   - dist-electron/**/*
+  - build/icon.png
   - package.json
   - node_modules/**/*
 
@@ -17,6 +18,7 @@ asarUnpack:
   - node_modules/webtorrent/**/*
 
 win:
+  icon: build/icon.png
   target:
     - target: nsis
       arch:
@@ -32,14 +34,16 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: JustStreamIt
+  shortcutName: CineFlow
 
 mac:
+  icon: build/icon.png
   category: public.app-category.video
   target:
     - dmg
 
 linux:
+  icon: build/icon.png
   target:
     - AppImage
   category: AudioVideo

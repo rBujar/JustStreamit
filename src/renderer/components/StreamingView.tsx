@@ -50,7 +50,7 @@ interface StreamingViewProps {
   onImportTorrentFile: (file?: File) => Promise<void>;
   onOpenFileSelector: (torrent: TorrentSummary) => void;
   onPauseToggle: (torrent: TorrentSummary) => void;
-  onRemoveTorrent: (torrent: TorrentSummary, deleteData: boolean) => void;
+  onRemoveTorrent: (torrent: TorrentSummary, deleteData: boolean) => Promise<void> | void;
   onSeekByteOffset: (infoHash: string, fileIndex: number, byteOffset: number) => void;
   onUpdateSettings: (partial: Partial<AppSettings>) => Promise<void> | void;
   onProgressUpdate: (infoHash: string, fileIndex: number, fileName: string, position: number, duration: number) => void;
@@ -80,6 +80,7 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
   const [probeFinished, setProbeFinished] = useState(false);
   const [selectedAudioIndex, setSelectedAudioIndex] = useState<number>(0);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [isRemoving, setIsRemoving] = useState(false);
   const [hlsError, setHlsError] = useState<string | null>(null);
   const [uploadedSubtitles, setUploadedSubtitles] = useState<SubtitleTrackOption[]>([]);
   const [activeSubtitleId, setActiveSubtitleId] = useState<string | null>(null);
@@ -89,6 +90,8 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
   const [subtitleTimingOffsetSec, setSubtitleTimingOffsetSec] = useState(0);
   const subtitleLoadReqRef = useRef(0);
   const probeWasCompleteRef = useRef(false);
+  const midDownloadReprobedRef = useRef(false);
+  const currentPlaybackTimeRef = useRef(0);
   const userOverrodeModeRef = useRef(false);
   const activeHlsSessionIdRef = useRef<string | null>(null);
 
@@ -109,6 +112,7 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
     }
     setPlayerActive(false);
     setConfirmRemove(false);
+    setIsRemoving(false);
     setProbe(null);
     setProbeFinished(false);
     setSelectedAudioIndex(0);
@@ -124,6 +128,8 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
     setSubtitleTimingOffsetSec(0);
     subtitleLoadReqRef.current += 1;
     probeWasCompleteRef.current = false;
+    midDownloadReprobedRef.current = false;
+    currentPlaybackTimeRef.current = 0;
     userOverrodeModeRef.current = false;
 
     if (
@@ -149,17 +155,25 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
     };
   }, []);
 
-  // Probe codecs once enough opening bytes are available, and re-probe once the selected file
-  // finishes downloading so embedded subtitle/audio tracks late in the container are always discovered.
+  // Probe codecs once enough opening bytes are available, retry once mid-download if the header
+  // probe missed codec/duration info, and re-probe once complete for late embedded tracks.
   const isSelectedFileComplete = Boolean(selectedFile && selectedFile.progress >= 0.999);
+  const hasPartialHeaderBytes = Boolean(selectedFile && selectedFile.progress >= 0.05);
   useEffect(() => {
     if (!torrent || !selectedFile || !torrent.readyToPlay) return;
     const needsInitialProbe = !probeFinished;
+    const needsMidReprobe =
+      probeFinished &&
+      !isSelectedFileComplete &&
+      hasPartialHeaderBytes &&
+      !midDownloadReprobedRef.current &&
+      (!probe || (!probe.videoCodec && !probe.duration));
     const needsCompleteReprobe = probeFinished && isSelectedFileComplete && !probeWasCompleteRef.current;
-    if (!needsInitialProbe && !needsCompleteReprobe) return;
+    if (!needsInitialProbe && !needsMidReprobe && !needsCompleteReprobe) return;
 
     let cancelled = false;
     const probingComplete = isSelectedFileComplete;
+    if (needsMidReprobe) midDownloadReprobedRef.current = true;
     streamioClient
       .probeMedia(torrent.infoHash, selectedFile.index)
       .then((info) => {
@@ -167,7 +181,7 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
         setProbe(info);
         setProbeFinished(true);
         if (probingComplete) probeWasCompleteRef.current = true;
-        if (needsInitialProbe) {
+        if (needsInitialProbe || (needsMidReprobe && info.videoCodec)) {
           if (typeof info.audioStreamIndex === 'number') {
             setSelectedAudioIndex(info.audioStreamIndex);
           }
@@ -190,6 +204,8 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
     torrent?.readyToPlay,
     selectedFile?.index,
     isSelectedFileComplete,
+    hasPartialHeaderBytes,
+    probe,
     probeFinished,
     settings.enableTranscoding,
   ]);
@@ -250,11 +266,12 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
           setStreamSwitching(false);
         })
         .catch((err) => {
-          if (!cancelled) {
-            setStreamSwitching(false);
-            setHlsError(err instanceof Error ? err.message : 'Unable to start synchronized stream.');
-            setActiveStream(null);
-          }
+          if (cancelled) return;
+          const msg = err instanceof Error ? err.message : 'Unable to start synchronized stream.';
+          if (msg.toLowerCase().includes('superseded')) return;
+          setStreamSwitching(false);
+          setHlsError(msg);
+          setActiveStream(null);
         });
     } else {
       if (activeHlsSessionIdRef.current) {
@@ -554,14 +571,53 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
           ) : (
             <div className="flex items-center gap-1.5">
               <button
-                onClick={() => onRemoveTorrent(torrent, true)}
-                className="px-3 py-2 rounded-lg text-xs font-medium bg-red-600 hover:bg-red-500 text-white transition-colors cursor-pointer whitespace-nowrap"
+                disabled={isRemoving}
+                onClick={async () => {
+                  setIsRemoving(true);
+                  if (activeHlsSessionIdRef.current) {
+                    const sid = activeHlsSessionIdRef.current;
+                    activeHlsSessionIdRef.current = null;
+                    streamioClient.stopHlsSession(sid).catch(() => undefined);
+                  }
+                  setPlayerActive(false);
+                  setActiveStream(null);
+                  try {
+                    await onRemoveTorrent(torrent, false);
+                  } finally {
+                    setIsRemoving(false);
+                    setConfirmRemove(false);
+                  }
+                }}
+                className="px-2.5 py-2 rounded-lg text-xs font-medium bg-zinc-200 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 hover:bg-zinc-300 dark:hover:bg-zinc-700 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
               >
-                Delete Data
+                {isRemoving ? 'Removing…' : 'Keep Files'}
               </button>
               <button
+                disabled={isRemoving}
+                onClick={async () => {
+                  setIsRemoving(true);
+                  if (activeHlsSessionIdRef.current) {
+                    const sid = activeHlsSessionIdRef.current;
+                    activeHlsSessionIdRef.current = null;
+                    streamioClient.stopHlsSession(sid).catch(() => undefined);
+                  }
+                  setPlayerActive(false);
+                  setActiveStream(null);
+                  try {
+                    await onRemoveTorrent(torrent, true);
+                  } finally {
+                    setIsRemoving(false);
+                    setConfirmRemove(false);
+                  }
+                }}
+                className="px-3 py-2 rounded-lg text-xs font-medium bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {isRemoving ? 'Deleting…' : 'Delete Data'}
+              </button>
+              <button
+                disabled={isRemoving}
                 onClick={() => setConfirmRemove(false)}
-                className="px-2.5 py-2 rounded-lg text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer"
+                className="px-2.5 py-2 rounded-lg text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 disabled:opacity-50 cursor-pointer"
               >
                 Cancel
               </button>
@@ -596,9 +652,13 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
               setStreamRetryNonce((n) => n + 1);
             }}
             onSeekByteOffset={(offset) => onSeekByteOffset(torrent.infoHash, selectedFile.index, offset)}
-            onProgressUpdate={(pos, dur) =>
-              onProgressUpdate(torrent.infoHash, selectedFile.index, selectedFile.name, pos, dur)
-            }
+            onPlaybackTimeChange={(t) => {
+              currentPlaybackTimeRef.current = t;
+            }}
+            onProgressUpdate={(pos, dur) => {
+              currentPlaybackTimeRef.current = pos;
+              onProgressUpdate(torrent.infoHash, selectedFile.index, selectedFile.name, pos, dur);
+            }}
             subtitleTracks={subtitleTracks}
             activeSubtitleId={activeSubtitleId}
             activeSubtitleCues={activeSubtitleCues}
@@ -826,6 +886,9 @@ export const StreamingView: React.FC<StreamingViewProps> = ({
                       onChange={(e) => {
                         const idx = Number.parseInt(e.target.value, 10);
                         setSelectedAudioIndex(idx);
+                        if (isSelectedFileComplete && currentPlaybackTimeRef.current > 1) {
+                          setSeekOffsetSec(Math.floor(currentPlaybackTimeRef.current));
+                        }
                         if (streamMode === 'direct' && storage?.ffmpegAvailable) {
                           userOverrodeModeRef.current = true;
                           setStreamMode(probe.canRemuxVideo ? 'remux' : 'transcode');

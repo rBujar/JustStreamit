@@ -261,10 +261,26 @@ export const StreamioApp: React.FC = () => {
   };
 
   const handleRemoveTorrent = async (infoHash: string, deleteData: boolean) => {
+    const targetHash = infoHash.toLowerCase();
+    // Optimistically remove from UI immediately so the button responds instantaneously
+    setSnapshot((prev) =>
+      prev
+        ? {
+            ...prev,
+            torrents: prev.torrents.filter((t) => t.infoHash.toLowerCase() !== targetHash),
+          }
+        : prev
+    );
+    if (activeInfoHash?.toLowerCase() === targetHash) setActiveInfoHash(null);
+    if (filePickerHash?.toLowerCase() === targetHash) setFilePickerHash(null);
+
     try {
       await streamioClient.removeTorrent(infoHash, deleteData);
-      if (activeInfoHash === infoHash) setActiveInfoHash(null);
     } catch (err) {
+      streamioClient
+        .getSnapshot()
+        .then((snap) => setSnapshot(snap))
+        .catch(() => undefined);
       showError(err instanceof Error ? err.message : 'Unable to remove torrent.');
     }
   };
@@ -300,13 +316,13 @@ export const StreamioApp: React.FC = () => {
         {/* Compact mobile header */}
         <header className="md:hidden h-14 px-4 flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800/80 bg-white dark:bg-[#0E1014] shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="w-6 h-6 rounded-md bg-amber-500 flex items-center justify-center">
-              <svg viewBox="0 0 24 24" fill="none" className="w-3.5 h-3.5 text-zinc-950" aria-hidden="true">
-                <path d="M6.5 5.5L18.5 12L6.5 18.5V5.5Z" fill="currentColor" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-              </svg>
-            </div>
+            <img
+              src="./assets/aistudio/9fcc54e3-1c9e-4a53-b001-6870872460ee_db425f21.png"
+              alt="CineFlow logo"
+              className="w-6 h-6 rounded-md object-cover shrink-0"
+            />
             <span className="text-base font-bold tracking-tight" style={{ fontFamily: 'var(--font-display)' }}>
-              JustStreamIt
+              CineFlow
             </span>
           </div>
         </header>

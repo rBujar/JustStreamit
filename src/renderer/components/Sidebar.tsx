@@ -34,27 +34,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <aside className="w-[240px] shrink-0 hidden md:flex flex-col border-r border-zinc-200 dark:border-zinc-800/80 bg-white dark:bg-[#0E1014]">
       {/* Brand mark */}
       <div className="h-16 px-6 flex items-center gap-3 app-drag-region">
-        <div className="w-7 h-7 rounded-lg bg-amber-500 flex items-center justify-center shrink-0">
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            className="w-4 h-4 text-zinc-950"
-            aria-hidden="true"
-          >
-            <path
-              d="M6.5 5.5L18.5 12L6.5 18.5V5.5Z"
-              fill="currentColor"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </div>
+        <img
+          src="./assets/aistudio/9fcc54e3-1c9e-4a53-b001-6870872460ee_db425f21.png"
+          alt="CineFlow logo"
+          className="w-8 h-8 rounded-lg object-cover shrink-0"
+        />
         <span
           className="text-lg font-bold tracking-tight text-zinc-900 dark:text-zinc-100 whitespace-nowrap"
           style={{ fontFamily: 'var(--font-display)' }}
         >
-          JustStreamIt
+          CineFlow
         </span>
       </div>
 

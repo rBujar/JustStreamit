@@ -26,8 +26,8 @@ interface ManagedHlsSession {
 
 const SESSION_ID_REGEX = /^[a-f0-9]{24}$/;
 const SEGMENT_FILE_REGEX = /^seg_\d{4,6}\.ts$/;
-const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
-const FIRST_SEGMENT_WAIT_MS = 18000;
+const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+const FIRST_SEGMENT_WAIT_MS = 30000;
 
 export class HlsSessionManager {
   private readonly baseDir: string;
@@ -194,10 +194,16 @@ export class HlsSessionManager {
     if (!this.sessions.has(sessionId)) {
       throw new Error('HLS session was superseded by a newer request.');
     }
-    if (!ready && session.exitCode !== null && session.exitCode !== 0) {
-      const detail = session.stderrTail.trim();
-      this.destroySession(sessionId);
-      throw new Error(detail ? `FFmpeg failed to start stream: ${detail}` : 'Unable to start compatibility stream.');
+    if (!ready) {
+      if (session.exitCode !== null && session.exitCode !== 0) {
+        const detail = session.stderrTail.trim();
+        this.destroySession(sessionId);
+        throw new Error(detail ? `FFmpeg failed to start stream: ${detail}` : 'Unable to start compatibility stream.');
+      }
+      if (!fs.existsSync(session.playlistPath)) {
+        this.destroySession(sessionId);
+        throw new Error('Stream took too long to prepare the first video segment. Peers may be slow — click Retry Playback.');
+      }
     }
 
     return {
@@ -291,6 +297,14 @@ export class HlsSessionManager {
         this.destroySession(id);
       }
     }
+  }
+
+  clearAllSessions(): void {
+    for (const id of Array.from(this.sessions.keys())) {
+      this.destroySession(id);
+    }
+    this.wipeDirContents(this.baseDir);
+    fs.mkdirSync(this.baseDir, { recursive: true });
   }
 
   destroyAll(): void {

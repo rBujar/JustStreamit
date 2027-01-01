@@ -435,7 +435,7 @@ function decodeBasicEntities(text) {
 }
 function sanitizeCueText(raw) {
   return decodeBasicEntities(
-    raw.replace(/\{[^}]*\}/g, "").replace(/\\[Nn]/g, "\n").replace(/\\h/g, " ").replace(/<\/?[a-zA-Z][^>]*>/g, "")
+    raw.replace(/\{[^}]*\}/g, "").replace(/\\[Nn]/g, "\n").replace(/\\h/g, " ").replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "").replace(/<\/?[a-zA-Z][^>]*>/g, "")
   ).split("\n").map((line) => line.replace(/[ \t]+/g, " ").trim()).filter((line) => line.length > 0).join("\n").trim();
 }
 function parseTimestampSec(raw) {
@@ -453,12 +453,12 @@ function parseTimestampSec(raw) {
   return hours * 3600 + minutes * 60 + seconds + ms / 1e3;
 }
 function formatVttTimestamp(seconds) {
-  const clamped = Math.max(0, seconds);
-  const h = Math.floor(clamped / 3600);
-  const m = Math.floor(clamped % 3600 / 60);
-  const s = Math.floor(clamped % 60);
-  const ms = Math.round((clamped - Math.floor(clamped)) * 1e3);
-  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(Math.min(999, ms)).padStart(3, "0")}`;
+  const totalMs = Math.max(0, Math.round(seconds * 1e3));
+  const h = Math.floor(totalMs / 36e5);
+  const m = Math.floor(totalMs % 36e5 / 6e4);
+  const s = Math.floor(totalMs % 6e4 / 1e3);
+  const ms = totalMs % 1e3;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(ms).padStart(3, "0")}`;
 }
 function parseAssToCues(text) {
   const lines = text.split("\n");
@@ -518,7 +518,7 @@ function parseVttOrSrtToCues(text) {
   let i = 0;
   while (i < lines.length) {
     const line = (lines[i] ?? "").trim();
-    if (line.startsWith("WEBVTT") || line.startsWith("NOTE") || line.startsWith("STYLE") || line.startsWith("REGION")) {
+    if (/^(?:WEBVTT|NOTE|STYLE|REGION)(?:\s|$)/.test(line)) {
       i++;
       while (i < lines.length && (lines[i] ?? "").trim() !== "") {
         i++;
@@ -1044,8 +1044,8 @@ import fs3 from "node:fs";
 import path3 from "node:path";
 var SESSION_ID_REGEX = /^[a-f0-9]{24}$/;
 var SEGMENT_FILE_REGEX = /^seg_\d{4,6}\.ts$/;
-var IDLE_TIMEOUT_MS = 5 * 60 * 1e3;
-var FIRST_SEGMENT_WAIT_MS = 18e3;
+var IDLE_TIMEOUT_MS = 30 * 60 * 1e3;
+var FIRST_SEGMENT_WAIT_MS = 3e4;
 var HlsSessionManager = class {
   constructor(cacheRootDir) {
     this.sessions = /* @__PURE__ */ new Map();
@@ -1165,10 +1165,16 @@ var HlsSessionManager = class {
     if (!this.sessions.has(sessionId)) {
       throw new Error("HLS session was superseded by a newer request.");
     }
-    if (!ready && session2.exitCode !== null && session2.exitCode !== 0) {
-      const detail = session2.stderrTail.trim();
-      this.destroySession(sessionId);
-      throw new Error(detail ? `FFmpeg failed to start stream: ${detail}` : "Unable to start compatibility stream.");
+    if (!ready) {
+      if (session2.exitCode !== null && session2.exitCode !== 0) {
+        const detail = session2.stderrTail.trim();
+        this.destroySession(sessionId);
+        throw new Error(detail ? `FFmpeg failed to start stream: ${detail}` : "Unable to start compatibility stream.");
+      }
+      if (!fs3.existsSync(session2.playlistPath)) {
+        this.destroySession(sessionId);
+        throw new Error("Stream took too long to prepare the first video segment. Peers may be slow \u2014 click Retry Playback.");
+      }
     }
     return {
       sessionId,
@@ -1249,6 +1255,13 @@ var HlsSessionManager = class {
         this.destroySession(id);
       }
     }
+  }
+  clearAllSessions() {
+    for (const id of Array.from(this.sessions.keys())) {
+      this.destroySession(id);
+    }
+    this.wipeDirContents(this.baseDir);
+    fs3.mkdirSync(this.baseDir, { recursive: true });
   }
   destroyAll() {
     if (this.cleanupTimer) {
@@ -1806,6 +1819,7 @@ var TorrentEngine = class extends EventEmitter {
       try {
         const { startPiece, endPiece } = this.getFilePieceRange(entry.torrent, file);
         entry.torrent.select(startPiece, endPiece, 2);
+        entry.torrent.critical(startPiece, endPiece);
       } catch {
         try {
           file.select();
@@ -1918,14 +1932,50 @@ var TorrentEngine = class extends EventEmitter {
       entry.metadataTimer = null;
     }
     const shouldDestroyStore = deleteData || entry.isTemporaryCache;
+    const torrentName = entry.torrent.name;
+    const savePath = path4.resolve(entry.savePath);
+    const torrentPath = torrentName && typeof entry.torrent.path === "string" && entry.torrent.path ? path4.resolve(entry.torrent.path, torrentName) : null;
     this.managed.delete(key);
+    this.emit("update");
+    try {
+      const internal = entry.torrent;
+      internal.pause?.();
+      if (Array.isArray(internal.wires)) {
+        for (const wire of internal.wires) {
+          try {
+            wire.uninterested?.();
+            wire.choke?.();
+          } catch {
+          }
+        }
+      }
+    } catch {
+    }
     await new Promise((resolve) => {
-      try {
-        entry.torrent.destroy({ destroyStore: shouldDestroyStore }, () => resolve());
-      } catch {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         resolve();
+      };
+      const timer = setTimeout(done, 3e3);
+      try {
+        entry.torrent.destroy({ destroyStore: shouldDestroyStore }, () => done());
+      } catch {
+        done();
       }
     });
+    if (shouldDestroyStore && torrentPath && torrentPath.startsWith(savePath + path4.sep)) {
+      setTimeout(() => {
+        try {
+          if (fs4.existsSync(torrentPath)) {
+            fs4.rmSync(torrentPath, { recursive: true, force: true });
+          }
+        } catch {
+        }
+      }, 400).unref?.();
+    }
     this.emit("update");
   }
   getSummary(infoHash) {
@@ -2255,6 +2305,7 @@ var StreamioCore = class extends EventEmitter2 {
     return next;
   }
   async clearCache() {
+    this.hls.clearAllSessions();
     const result = await this.engine.clearCache();
     this.emitSnapshot(true);
     return result;
@@ -2866,13 +2917,15 @@ function registerIpcHandlers(streamioCore) {
   ipcMain.handle("streamio:clearCache", () => streamioCore.clearCache());
 }
 async function createWindow() {
+  const windowIconPath = path6.join(app.getAppPath(), "build", "icon.png");
   mainWindow = new BrowserWindow({
     width: 1380,
     height: 860,
     minWidth: 1024,
     minHeight: 680,
     backgroundColor: "#0B0C0F",
-    title: "JustStreamIt",
+    title: "CineFlow",
+    ...fs5.existsSync(windowIconPath) ? { icon: windowIconPath } : {},
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     autoHideMenuBar: true,
     webPreferences: {

@@ -23,6 +23,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
   onRemoveTorrent,
 }) => {
   const [confirmHash, setConfirmHash] = useState<string | null>(null);
+  const [removingHash, setRemovingHash] = useState<string | null>(null);
 
   return (
     <div className="space-y-6 pb-12">
@@ -133,26 +134,39 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                     ) : (
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
+                          disabled={removingHash === t.infoHash}
                           onClick={async () => {
-                            await onRemoveTorrent(t.infoHash, false);
-                            setConfirmHash(null);
+                            setRemovingHash(t.infoHash);
+                            try {
+                              await onRemoveTorrent(t.infoHash, false);
+                            } finally {
+                              setRemovingHash(null);
+                              setConfirmHash(null);
+                            }
                           }}
-                          className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-200 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 hover:bg-zinc-300 dark:hover:bg-zinc-700 transition-colors cursor-pointer whitespace-nowrap"
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-200 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 hover:bg-zinc-300 dark:hover:bg-zinc-700 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
                         >
-                          Keep Files
+                          {removingHash === t.infoHash ? 'Removing…' : 'Keep Files'}
                         </button>
                         <button
+                          disabled={removingHash === t.infoHash}
                           onClick={async () => {
-                            await onRemoveTorrent(t.infoHash, true);
-                            setConfirmHash(null);
+                            setRemovingHash(t.infoHash);
+                            try {
+                              await onRemoveTorrent(t.infoHash, true);
+                            } finally {
+                              setRemovingHash(null);
+                              setConfirmHash(null);
+                            }
                           }}
-                          className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-red-600 hover:bg-red-500 text-white transition-colors cursor-pointer whitespace-nowrap"
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white transition-colors cursor-pointer whitespace-nowrap"
                         >
-                          Delete Data
+                          {removingHash === t.infoHash ? 'Deleting…' : 'Delete Data'}
                         </button>
                         <button
+                          disabled={removingHash === t.infoHash}
                           onClick={() => setConfirmHash(null)}
-                          className="px-2 py-1.5 text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer"
+                          className="px-2 py-1.5 text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 disabled:opacity-50 cursor-pointer"
                         >
                           Cancel
                         </button>

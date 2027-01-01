@@ -703,11 +703,12 @@ export class TorrentEngine extends EventEmitter {
       return normalizeToWebVtt(decodeSubtitleBytes(buf), ext);
     }
 
-    // Prioritize this small sidecar file at urgent priority (2) so it never starves behind video pieces
+    // Prioritize this small sidecar file at critical+urgent priority so it never starves behind video pieces
     if (!entry.userPaused) {
       try {
         const { startPiece, endPiece } = this.getFilePieceRange(entry.torrent, file);
         entry.torrent.select(startPiece, endPiece, 2);
+        entry.torrent.critical(startPiece, endPiece);
       } catch {
         try {
           file.select();
@@ -862,15 +863,66 @@ export class TorrentEngine extends EventEmitter {
     }
 
     const shouldDestroyStore = deleteData || entry.isTemporaryCache;
+    const torrentName = entry.torrent.name;
+    const savePath = path.resolve(entry.savePath);
+    const torrentPath =
+      torrentName && typeof entry.torrent.path === 'string' && entry.torrent.path
+        ? path.resolve(entry.torrent.path, torrentName)
+        : null;
+
+    // Remove from active map and push snapshot right away so the UI updates instantly
+    // even if WebTorrent takes a moment to release OS file handles.
     this.managed.delete(key);
+    this.emit('update');
+
+    try {
+      const internal = entry.torrent as unknown as {
+        pause?: () => void;
+        wires?: Array<{ uninterested?: () => void; choke?: () => void }>;
+      };
+      internal.pause?.();
+      if (Array.isArray(internal.wires)) {
+        for (const wire of internal.wires) {
+          try {
+            wire.uninterested?.();
+            wire.choke?.();
+          } catch {
+            // Ignore closed wire errors
+          }
+        }
+      }
+    } catch {
+      // Ignore teardown races
+    }
 
     await new Promise<void>((resolve) => {
-      try {
-        entry.torrent.destroy({ destroyStore: shouldDestroyStore }, () => resolve());
-      } catch {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         resolve();
+      };
+      // webtorrent@1.9.7 can hang destroy() when a video/file handle is still closing on desktop OSes
+      const timer = setTimeout(done, 3000);
+      try {
+        entry.torrent.destroy({ destroyStore: shouldDestroyStore }, () => done());
+      } catch {
+        done();
       }
     });
+
+    if (shouldDestroyStore && torrentPath && torrentPath.startsWith(savePath + path.sep)) {
+      setTimeout(() => {
+        try {
+          if (fs.existsSync(torrentPath)) {
+            fs.rmSync(torrentPath, { recursive: true, force: true });
+          }
+        } catch {
+          // Ignore locked files already queued for cleanup
+        }
+      }, 400).unref?.();
+    }
 
     this.emit('update');
   }

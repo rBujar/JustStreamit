@@ -46,7 +46,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div className="absolute inset-0">
           <img
             src={HERO_IMAGE}
-            alt="JustStreamIt screening theater"
+            alt="CineFlow screening theater"
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover opacity-35 dark:opacity-45"
           />
@@ -61,7 +61,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             Stream any torrent instantly
           </h1>
           <p className="mt-3 text-sm sm:text-base text-zinc-300 max-w-2xl leading-relaxed">
-            Paste a magnet link or import a .torrent file. JustStreamIt prioritizes the opening segments sequentially so playback starts while the remaining pieces transfer in the background.
+            Paste a magnet link or import a .torrent file. CineFlow prioritizes the opening segments sequentially so playback starts while the remaining pieces transfer in the background.
           </p>
 
           <div className="mt-7">

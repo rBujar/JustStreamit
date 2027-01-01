@@ -162,6 +162,7 @@ export class StreamioCore extends EventEmitter {
   }
 
   async clearCache(): Promise<{ clearedBytes: number; storage: StorageStats }> {
+    this.hls.clearAllSessions();
     const result = await this.engine.clearCache();
     this.emitSnapshot(true);
     return result;
