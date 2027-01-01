@@ -16,6 +16,7 @@ declare module 'electron' {
 
   export interface WebContents {
     setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' | 'allow' }): void;
+    on(event: 'will-navigate', listener: (event: { preventDefault(): void }, url: string) => void): this;
     send(channel: string, ...args: unknown[]): void;
   }
 
@@ -50,6 +51,7 @@ declare module 'electron' {
   export const app: {
     whenReady(): Promise<void>;
     getPath(name: 'userData' | 'temp' | 'downloads' | 'home'): string;
+    getAppPath(): string;
     on(event: string, listener: (...args: unknown[]) => void): void;
     quit(): void;
   };
@@ -70,6 +72,29 @@ declare module 'electron' {
 
   export const contextBridge: {
     exposeInMainWorld(apiKey: string, api: Record<string, unknown>): void;
+  };
+
+  export interface OnHeadersReceivedListenerDetails {
+    responseHeaders?: Record<string, string[]>;
+  }
+
+  export interface HeadersReceivedResponse {
+    cancel?: boolean;
+    responseHeaders?: Record<string, string[]>;
+  }
+
+  export const session: {
+    defaultSession: {
+      webRequest: {
+        onHeadersReceived(
+          filter: { urls: string[] },
+          listener: (
+            details: OnHeadersReceivedListenerDetails,
+            callback: (response: HeadersReceivedResponse) => void
+          ) => void
+        ): void;
+      };
+    };
   };
 
   export const shell: {

@@ -39,7 +39,7 @@ import { VideoPlayer } from '../../player/VideoPlayer.js';
 import { streamioClient } from '../services/streamioClient.js';
 import { TorrentInputBar } from './TorrentInputBar.js';
 
-const POSTER_IMAGE = '/src/assets/images/streamio_poster_artwork_1798628406479.jpg';
+import POSTER_IMAGE from '../../assets/images/streamio_poster_artwork_1798628406479.jpg';
 
 interface StreamingViewProps {
   torrent: TorrentSummary | null;

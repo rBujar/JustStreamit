@@ -11,8 +11,8 @@ import {
 } from '../../shared/format.js';
 import { TorrentInputBar } from './TorrentInputBar.js';
 
-const HERO_IMAGE = '/src/assets/images/streamio_hero_backdrop_1798628406573.jpg';
-const POSTER_IMAGE = '/src/assets/images/streamio_poster_artwork_1798628406479.jpg';
+import HERO_IMAGE from '../../assets/images/streamio_hero_backdrop_1798628406573.jpg';
+import POSTER_IMAGE from '../../assets/images/streamio_poster_artwork_1798628406479.jpg';
 
 interface HomeViewProps {
   torrents: TorrentSummary[];

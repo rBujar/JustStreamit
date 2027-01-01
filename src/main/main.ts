@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,6 +21,22 @@ function startLocalMediaServer(streamioCore: StreamioCore): Promise<number> {
   return new Promise((resolve, reject) => {
     const serverApp = express();
     serverApp.disable('x-powered-by');
+    // Allow HLS.js fetch/XHR requests from the packaged file:// renderer (opaque Origin: null)
+    // to this loopback-only media server while keeping webSecurity enabled.
+    serverApp.use((req, res, next) => {
+      if (req.headers.origin === 'null') {
+        res.setHeader('Access-Control-Allow-Origin', 'null');
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, DELETE, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
+        res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length');
+        if (req.method === 'OPTIONS') {
+          res.status(204).end();
+          return;
+        }
+      }
+      next();
+    });
     registerStreamRoutes(serverApp, streamioCore, () => `http://127.0.0.1:${mediaPort}`);
 
     const srv = serverApp.listen(0, '127.0.0.1', () => {
@@ -308,10 +324,37 @@ async function createWindow(): Promise<void> {
   });
 
   const devUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devUrl && isSafeHttpUrl(devUrl)) {
+  const isDevLoad = Boolean(devUrl && isSafeHttpUrl(devUrl));
+  const indexHtmlPath = path.join(app.getAppPath(), 'dist', 'index.html');
+
+  // Block unexpected navigation away from our local app; safe http/https links open externally.
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    if (isDevLoad && devUrl) {
+      try {
+        if (new URL(targetUrl).origin === new URL(devUrl).origin) return;
+      } catch {
+        // Fall through to prevent navigation
+      }
+    } else {
+      try {
+        const target = new URL(targetUrl);
+        if (target.protocol === 'file:' && path.resolve(fileURLToPath(target)) === path.resolve(indexHtmlPath)) {
+          return;
+        }
+      } catch {
+        // Fall through to prevent navigation
+      }
+    }
+    event.preventDefault();
+    if (isSafeHttpUrl(targetUrl)) {
+      shell.openExternal(targetUrl);
+    }
+  });
+
+  if (isDevLoad && devUrl) {
     await mainWindow.loadURL(devUrl);
   } else {
-    await mainWindow.loadFile(path.join(__dirname, '../../dist/index.html'));
+    await mainWindow.loadFile(indexHtmlPath);
   }
 
   mainWindow.on('closed', () => {
@@ -331,6 +374,32 @@ app.whenReady().then(async () => {
 
   await startLocalMediaServer(core);
   registerIpcHandlers(core);
+
+  // Enforce a strict Content-Security-Policy on packaged file:// documents.
+  // Scoped strictly to our ephemeral loopback media port; no unsafe-eval or inline scripts.
+  const mediaOrigin = `http://127.0.0.1:${mediaPort}`;
+  const csp = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: blob:",
+    `media-src 'self' blob: ${mediaOrigin}`,
+    `connect-src 'self' ${mediaOrigin}`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+
+  session.defaultSession.webRequest.onHeadersReceived({ urls: ['file://*/*'] }, (details, callback) => {
+    callback({
+      responseHeaders: {
+        ...(details.responseHeaders ?? {}),
+        'Content-Security-Policy': [csp],
+      },
+    });
+  });
 
   core.on('snapshot', (snapshot) => {
     if (mainWindow && !mainWindow.isDestroyed()) {

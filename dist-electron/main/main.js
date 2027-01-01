@@ -1,5 +1,5 @@
 // src/main/main.ts
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, session, shell } from "electron";
 import fs5 from "node:fs";
 import path6 from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1055,8 +1055,8 @@ var HlsSessionManager = class {
     fs3.mkdirSync(this.baseDir, { recursive: true });
     this.cleanupTimer = setInterval(() => {
       const now = Date.now();
-      for (const [id, session] of this.sessions.entries()) {
-        if (now - session.lastAccessedAt > IDLE_TIMEOUT_MS) {
+      for (const [id, session2] of this.sessions.entries()) {
+        if (now - session2.lastAccessedAt > IDLE_TIMEOUT_MS) {
           this.destroySession(id);
         }
       }
@@ -1117,7 +1117,7 @@ var HlsSessionManager = class {
       segmentPattern
     });
     const proc = spawn2("ffmpeg", args, { shell: false });
-    const session = {
+    const session2 = {
       sessionId,
       infoHash,
       fileIndex: params.fileIndex,
@@ -1135,20 +1135,20 @@ var HlsSessionManager = class {
       exitCode: null
     };
     proc.stderr.on("data", (chunk) => {
-      session.stderrTail = (session.stderrTail + chunk.toString("utf8")).slice(-2048);
+      session2.stderrTail = (session2.stderrTail + chunk.toString("utf8")).slice(-2048);
     });
     proc.on("close", (code) => {
-      session.exitCode = code ?? -1;
-      session.ended = true;
-      if (session.inputStream) {
-        session.inputStream.destroy();
-        session.inputStream = null;
+      session2.exitCode = code ?? -1;
+      session2.ended = true;
+      if (session2.inputStream) {
+        session2.inputStream.destroy();
+        session2.inputStream = null;
       }
     });
     proc.on("error", (err) => {
-      session.stderrTail = (session.stderrTail + "\n" + err.message).slice(-2048);
-      session.exitCode = -1;
-      session.ended = true;
+      session2.stderrTail = (session2.stderrTail + "\n" + err.message).slice(-2048);
+      session2.exitCode = -1;
+      session2.ended = true;
     });
     if (params.source.kind === "stream") {
       const inputStream = params.source.stream;
@@ -1160,41 +1160,41 @@ var HlsSessionManager = class {
       });
       inputStream.pipe(proc.stdin);
     }
-    this.sessions.set(sessionId, session);
-    const ready = await this.waitForFirstSegment(session, FIRST_SEGMENT_WAIT_MS);
+    this.sessions.set(sessionId, session2);
+    const ready = await this.waitForFirstSegment(session2, FIRST_SEGMENT_WAIT_MS);
     if (!this.sessions.has(sessionId)) {
       throw new Error("HLS session was superseded by a newer request.");
     }
-    if (!ready && session.exitCode !== null && session.exitCode !== 0) {
-      const detail = session.stderrTail.trim();
+    if (!ready && session2.exitCode !== null && session2.exitCode !== 0) {
+      const detail = session2.stderrTail.trim();
       this.destroySession(sessionId);
       throw new Error(detail ? `FFmpeg failed to start stream: ${detail}` : "Unable to start compatibility stream.");
     }
     return {
       sessionId,
       playlistUrl: `${urlPrefix}/api/hls/${sessionId}/playlist.m3u8`,
-      mode: session.mode,
-      startTimeSec: session.startTimeSec,
-      audioStreamIndex: session.audioStreamIndex,
-      canSeekArbitrary: session.canSeekArbitrary
+      mode: session2.mode,
+      startTimeSec: session2.startTimeSec,
+      audioStreamIndex: session2.audioStreamIndex,
+      canSeekArbitrary: session2.canSeekArbitrary
     };
   }
-  waitForFirstSegment(session, timeoutMs) {
+  waitForFirstSegment(session2, timeoutMs) {
     return new Promise((resolve) => {
       const start = Date.now();
       const check = () => {
-        if (!this.sessions.has(session.sessionId)) return resolve(false);
+        if (!this.sessions.has(session2.sessionId)) return resolve(false);
         try {
-          if (fs3.existsSync(session.playlistPath)) {
-            const content = fs3.readFileSync(session.playlistPath, "utf8");
-            const firstSegPath = path3.join(session.dir, "seg_0000.ts");
+          if (fs3.existsSync(session2.playlistPath)) {
+            const content = fs3.readFileSync(session2.playlistPath, "utf8");
+            const firstSegPath = path3.join(session2.dir, "seg_0000.ts");
             if (content.includes("#EXTINF:") && fs3.existsSync(firstSegPath) && fs3.statSync(firstSegPath).size > 0) {
               return resolve(true);
             }
           }
         } catch {
         }
-        if (session.ended) return resolve(false);
+        if (session2.ended) return resolve(false);
         if (Date.now() - start >= timeoutMs) return resolve(false);
         setTimeout(check, 150);
       };
@@ -1203,49 +1203,49 @@ var HlsSessionManager = class {
   }
   getPlaylist(sessionId) {
     if (!this.isValidSessionId(sessionId)) return null;
-    const session = this.sessions.get(sessionId);
-    if (!session) return null;
-    session.lastAccessedAt = Date.now();
+    const session2 = this.sessions.get(sessionId);
+    if (!session2) return null;
+    session2.lastAccessedAt = Date.now();
     try {
-      if (!fs3.existsSync(session.playlistPath)) return null;
-      let content = fs3.readFileSync(session.playlistPath, "utf8");
-      if (session.ended && !content.includes("#EXT-X-ENDLIST")) {
+      if (!fs3.existsSync(session2.playlistPath)) return null;
+      let content = fs3.readFileSync(session2.playlistPath, "utf8");
+      if (session2.ended && !content.includes("#EXT-X-ENDLIST")) {
         content = content.trimEnd() + "\n#EXT-X-ENDLIST\n";
       }
-      return { content, ended: session.ended || content.includes("#EXT-X-ENDLIST") };
+      return { content, ended: session2.ended || content.includes("#EXT-X-ENDLIST") };
     } catch {
       return null;
     }
   }
   getSegmentPath(sessionId, filename) {
     if (!this.isValidSessionId(sessionId) || !SEGMENT_FILE_REGEX.test(filename)) return null;
-    const session = this.sessions.get(sessionId);
-    if (!session) return null;
-    session.lastAccessedAt = Date.now();
-    const resolved = path3.resolve(session.dir, filename);
-    if (!resolved.startsWith(session.dir + path3.sep)) return null;
+    const session2 = this.sessions.get(sessionId);
+    if (!session2) return null;
+    session2.lastAccessedAt = Date.now();
+    const resolved = path3.resolve(session2.dir, filename);
+    if (!resolved.startsWith(session2.dir + path3.sep)) return null;
     return fs3.existsSync(resolved) ? resolved : null;
   }
   destroySession(sessionId) {
-    const session = this.sessions.get(sessionId);
-    if (!session) return;
+    const session2 = this.sessions.get(sessionId);
+    if (!session2) return;
     this.sessions.delete(sessionId);
-    if (session.inputStream) {
-      session.inputStream.destroy();
-      session.inputStream = null;
+    if (session2.inputStream) {
+      session2.inputStream.destroy();
+      session2.inputStream = null;
     }
     try {
-      if (!session.process.killed) {
-        session.process.kill("SIGKILL");
+      if (!session2.process.killed) {
+        session2.process.kill("SIGKILL");
       }
     } catch {
     }
-    setTimeout(() => this.wipeDirContents(session.dir), 150).unref?.();
+    setTimeout(() => this.wipeDirContents(session2.dir), 150).unref?.();
   }
   destroyForTorrent(infoHash) {
     const lower = infoHash.toLowerCase();
-    for (const [id, session] of this.sessions.entries()) {
-      if (session.infoHash === lower) {
+    for (const [id, session2] of this.sessions.entries()) {
+      if (session2.infoHash === lower) {
         this.destroySession(id);
       }
     }
@@ -2394,7 +2394,7 @@ function registerStreamRoutes(app2, core2, getLocalBaseUrl) {
         const resStream = core2.engine.getFileReadStream(infoHash, fileIndex);
         return { kind: "stream", stream: resStream.stream };
       })();
-      const session = await core2.hls.startOrReuseSession({
+      const session2 = await core2.hls.startOrReuseSession({
         infoHash,
         fileIndex,
         mode: copyVideo ? "remux" : "transcode",
@@ -2403,7 +2403,7 @@ function registerStreamRoutes(app2, core2, getLocalBaseUrl) {
         audioStreamIndex: audioStreamIndex ?? 0,
         source
       });
-      res.json(session);
+      res.json(session2);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Unable to start HLS stream.";
       const status = message.includes("superseded") ? 409 : 500;
@@ -2643,6 +2643,20 @@ function startLocalMediaServer(streamioCore) {
   return new Promise((resolve, reject) => {
     const serverApp = express();
     serverApp.disable("x-powered-by");
+    serverApp.use((req, res, next) => {
+      if (req.headers.origin === "null") {
+        res.setHeader("Access-Control-Allow-Origin", "null");
+        res.setHeader("Vary", "Origin");
+        res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, DELETE, OPTIONS");
+        res.setHeader("Access-Control-Allow-Headers", "Range, Content-Type");
+        res.setHeader("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length");
+        if (req.method === "OPTIONS") {
+          res.status(204).end();
+          return;
+        }
+      }
+      next();
+    });
     registerStreamRoutes(serverApp, streamioCore, () => `http://127.0.0.1:${mediaPort}`);
     const srv = serverApp.listen(0, "127.0.0.1", () => {
       const address = srv.address();
@@ -2876,10 +2890,32 @@ async function createWindow() {
     return { action: "deny" };
   });
   const devUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devUrl && isSafeHttpUrl(devUrl)) {
+  const isDevLoad = Boolean(devUrl && isSafeHttpUrl(devUrl));
+  const indexHtmlPath = path6.join(app.getAppPath(), "dist", "index.html");
+  mainWindow.webContents.on("will-navigate", (event, targetUrl) => {
+    if (isDevLoad && devUrl) {
+      try {
+        if (new URL(targetUrl).origin === new URL(devUrl).origin) return;
+      } catch {
+      }
+    } else {
+      try {
+        const target = new URL(targetUrl);
+        if (target.protocol === "file:" && path6.resolve(fileURLToPath(target)) === path6.resolve(indexHtmlPath)) {
+          return;
+        }
+      } catch {
+      }
+    }
+    event.preventDefault();
+    if (isSafeHttpUrl(targetUrl)) {
+      shell.openExternal(targetUrl);
+    }
+  });
+  if (isDevLoad && devUrl) {
     await mainWindow.loadURL(devUrl);
   } else {
-    await mainWindow.loadFile(path6.join(__dirname, "../../dist/index.html"));
+    await mainWindow.loadFile(indexHtmlPath);
   }
   mainWindow.on("closed", () => {
     mainWindow = null;
@@ -2895,6 +2931,28 @@ app.whenReady().then(async () => {
   });
   await startLocalMediaServer(core);
   registerIpcHandlers(core);
+  const mediaOrigin = `http://127.0.0.1:${mediaPort}`;
+  const csp = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: blob:",
+    `media-src 'self' blob: ${mediaOrigin}`,
+    `connect-src 'self' ${mediaOrigin}`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'"
+  ].join("; ");
+  session.defaultSession.webRequest.onHeadersReceived({ urls: ["file://*/*"] }, (details, callback) => {
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders ?? {},
+        "Content-Security-Policy": [csp]
+      }
+    });
+  });
   core.on("snapshot", (snapshot) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send("streamio:snapshot", snapshot);

@@ -8,8 +8,8 @@ import {
   formatRelativeDate,
 } from '../../shared/format.js';
 
-const POSTER_IMAGE = '/src/assets/images/streamio_poster_artwork_1798628406479.jpg';
-const LIBRARY_ART = '/src/assets/images/streamio_library_art_1798628407085.jpg';
+import POSTER_IMAGE from '../../assets/images/streamio_poster_artwork_1798628406479.jpg';
+import LIBRARY_ART from '../../assets/images/streamio_library_art_1798628407085.jpg';
 
 interface LibraryViewProps {
   library: LibraryEntry[];
